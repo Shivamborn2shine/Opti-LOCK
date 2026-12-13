@@ -22,7 +22,7 @@ const unb64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-async function seal(key, roomId, kind, obj) {
+export async function seal(key, roomId, kind, obj) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: enc.encode(`${roomId}:${kind}`) }, key, enc.encode(JSON.stringify(obj))));
@@ -31,7 +31,7 @@ async function seal(key, roomId, kind, obj) {
   return b64(out);
 }
 
-async function unseal(key, roomId, kind, blob) {
+export async function unseal(key, roomId, kind, blob) {
   try {
     const raw = unb64(blob);
     const pt = await crypto.subtle.decrypt(
@@ -48,8 +48,8 @@ export function makeRelay(useCloud = configured) {
     return {
       name: 'cloud',
       put: (room, kind, blob) => callFunction('pair', { action: 'put', room, kind, blob }),
-      async wait(room, kind, deadline) {
-        while (Date.now() < deadline) {
+      async wait(room, kind, deadline, signal) {
+        while (Date.now() < deadline && !signal?.aborted) {
           const { blob } = await callFunction('pair', { action: 'wait', room, kind });
           if (blob) return blob;
         }
@@ -61,8 +61,8 @@ export function makeRelay(useCloud = configured) {
   return {
     name: 'local',
     async put(room, kind, blob) { localStorage.setItem(k(room, kind), JSON.stringify({ blob, at: Date.now() })); },
-    async wait(room, kind, deadline) {
-      while (Date.now() < deadline) {
+    async wait(room, kind, deadline, signal) {
+      while (Date.now() < deadline && !signal?.aborted) {
         const v = JSON.parse(localStorage.getItem(k(room, kind)) || 'null');
         if (v && Date.now() - v.at < 5 * 60_000) {
           if (kind === 'answer') { localStorage.removeItem(k(room, 'offer')); localStorage.removeItem(k(room, 'answer')); }

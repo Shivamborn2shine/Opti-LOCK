@@ -1,19 +1,21 @@
 /**
- * SONIC-LINK — live, two-way, encrypted messaging over sound
+ * SONIC-LINK — live, two-way, encrypted data over sound
  *
- * Layer 1  Modem      16-tone FSK (4 bits per 40 ms symbol = 100 bit/s raw)
- *                     Silent band 17.8–20.05 kHz, audible band 0.6–2.85 kHz,
- *                     150 Hz tone spacing, continuous phase.
+ * Layer 1  Modem      16-tone FSK per carrier, 40 ms symbols (4 bits per carrier per symbol).
+ *                     far    : 1 carrier, 17.8–20.05 kHz, 150 Hz spacing  →  100 bit/s, longest range
+ *                     near   : 3 carriers in 17.5–20 kHz, 50 Hz spacing   →  300 bit/s, inaudible
+ *                     audible: 1 carrier, 0.6–2.85 kHz (noisy rooms)
+ *                     The sender picks near/far per burst from how well the last bursts got through.
  * Layer 2  Packets    preamble · header [type session seq len] · body [payload CRC-16]
  *                     Reed–Solomon over GF(16): header RS(14,8), body RS(15,11) blocks,
- *                     interleaved, scrambled. Each retry uses a different preamble +
- *                     scrambler so a "dead spot" in the room never hits the same tone twice.
- * Layer 3  Pairing    BEACON (broadcaster says "I'm here", repeated) → the other device hears it and
- *                     answers HELLO (pubkey A) → HELLO_ACK (pubkey B) → CONFIRM (encrypted) → ACK
- *                     ECDH P-256 → HKDF-SHA256 → AES-256-GCM session key.
- *                     Both screens show the same 6-digit safety code (detects a man in the middle).
- * Layer 4  Messages   DATA packets, encrypted + authenticated, chunked, each one ACKed
- *                     (ACKs are authenticated too). Lost packets are re-sent automatically.
+ *                     interleaved, scrambled. Each retry uses a different preamble + scrambler.
+ * Layer 3  Pairing    BEACON (broadcaster, repeated) → HELLO (pubkey A) → HELLO_ACK (pubkey B)
+ *                     → CONFIRM (encrypted) → ACK.  ECDH P-256 → HKDF-SHA256 → AES-256-GCM.
+ *                     (Or: public keys swapped through the cloud with a pairing code — attachPeer.)
+ * Layer 4  Stream     Messages and files of any size, queued. Chunks go out in bursts of up to
+ *                     4 packets; the receiver answers each burst with ONE authenticated ACK
+ *                     (cumulative + bitmap) and only missing chunks are re-sent. 32-bit counters,
+ *                     so a session never runs out.
  *
  * Half-duplex: a device ignores its own microphone while it is transmitting.
  */
@@ -23,9 +25,11 @@ import { rsEncode, rsDecode } from './rs16.js';
 
 export const LINK_SAMPLE_RATE = 48000;
 export const LINK_PROFILES = {
-  ultrasonic: { key: 'ultrasonic', label: 'Silent (17.8–20 kHz)', base: 17800, step: 150 },
-  audible: { key: 'audible', label: 'Audible (0.6–2.9 kHz)', base: 600, step: 150 }
+  ultrasonic: { key: 'ultrasonic', label: 'Silent · far', bases: [17800], step: 150 },
+  ultrafast: { key: 'ultrafast', label: 'Silent · near (3× faster)', bases: [17500, 18350, 19200], step: 50 },
+  audible: { key: 'audible', label: 'Audible', bases: [600], step: 150 }
 };
+const FAST_OF = { ultrasonic: 'ultrafast' };
 const NT = 16;
 const SYM_SAMPLES = 1920;        // 40 ms
 const HOP = 240;                 // 5 ms
@@ -45,10 +49,16 @@ const HDR_DATA = 8, HDR_NSYM = 6;           // header: 4 bytes → RS(14,8)
 const BLK_DATA = 11, BLK_NSYM = 4;          // body blocks: RS(15,11)
 const HDR_SYMS = HDR_DATA + HDR_NSYM;
 export const MAX_PAYLOAD = 120;
-export const MAX_MESSAGE_BYTES = 600;
-const CHUNK_BYTES = 96;
+const CHUNK_BYTES = 104;                    // + 6 header + 8 tag = 118 ≤ MAX_PAYLOAD
+const WINDOW = 4;                           // packets per burst
+const MAX_TRIES = 8;                        // per packet
+export const MAX_MESSAGE_BYTES = 20000;     // texts: practically unlimited
+export const MAX_SOUND_FILE_BYTES = 512 * 1024;
 
-export const PKT = { HELLO: 1, HELLO_ACK: 2, CONFIRM: 3, DATA: 4, ACK: 5, BYE: 6, BEACON: 7 };
+// DATA_END = last packet of a burst; DATA_MORE1..3 = data with 1–3 more packets still coming
+export const PKT = { HELLO: 1, HELLO_ACK: 2, CONFIRM: 3, DATA: 4, ACK: 5, BYE: 6, BEACON: 7, DATA_END: 8, DATA_MORE1: 9, DATA_MORE2: 10, DATA_MORE3: 11 };
+const isData = (t) => t === PKT.DATA || (t >= PKT.DATA_END && t <= PKT.DATA_MORE3);
+const remainingAfter = (t) => (t > PKT.DATA_END ? t - PKT.DATA_END : t === PKT.DATA ? 1 : 0);
 const PKT_NAME = Object.fromEntries(Object.entries(PKT).map(([k, v]) => [v, k]));
 
 // ─── Layer 1/2: modem ──────────────────────────────────────────────────────
@@ -69,15 +79,17 @@ function scrambler(variant) {
 const toNibbles = (bytes) => bytes.flatMap(b => [b >> 4, b & 15]);
 const toBytes = (nib) => { const out = []; for (let i = 0; i + 1 < nib.length; i += 2) out.push((nib[i] << 4) | nib[i + 1]); return out; };
 const bodyBlocks = (len) => Math.ceil((2 * (len + 2)) / BLK_DATA);
+const carriersOf = (profileKey) => LINK_PROFILES[profileKey].bases.length;
 
-export function packetSymbolCount(payloadLen) {
-  return PRE_LEN + HDR_SYMS + bodyBlocks(payloadLen) * (BLK_DATA + BLK_NSYM);
+export function packetSymbolCount(payloadLen, carriers = 1) {
+  return PRE_LEN + Math.ceil((HDR_SYMS + bodyBlocks(payloadLen) * (BLK_DATA + BLK_NSYM)) / carriers);
 }
-export function packetDurationMs(payloadLen) {
-  return packetSymbolCount(payloadLen) * SYM_SAMPLES / LINK_SAMPLE_RATE * 1000;
+export function packetDurationMs(payloadLen, carriers = 1) {
+  return packetSymbolCount(payloadLen, carriers) * SYM_SAMPLES / LINK_SAMPLE_RATE * 1000;
 }
 
-export function packetToSymbols({ type, session, seq, payload = new Uint8Array(0) }, variant = 0) {
+/** Header + interleaved body as 4-bit values (no preamble). */
+function packetNibbles({ type, session, seq, payload = new Uint8Array(0) }, variant) {
   if (payload.length > MAX_PAYLOAD) throw new Error('Payload too large');
   const prn = scrambler(variant);
   const header = [type, session, seq, payload.length];
@@ -88,26 +100,43 @@ export function packetToSymbols({ type, session, seq, payload = new Uint8Array(0
   while (bodyNib.length < nb * BLK_DATA) bodyNib.push(0);
   const blocks = [];
   for (let b = 0; b < nb; b++) blocks.push(rsEncode(bodyNib.slice(b * BLK_DATA, (b + 1) * BLK_DATA), BLK_NSYM));
-  const syms = [...PREAMBLES[variant], ...rsEncode(hdrNib, HDR_NSYM)];
-  for (let col = 0; col < BLK_DATA + BLK_NSYM; col++) for (let b = 0; b < nb; b++) syms.push(blocks[b][col]); // interleave
-  return syms;
+  const out = rsEncode(hdrNib, HDR_NSYM);
+  for (let col = 0; col < BLK_DATA + BLK_NSYM; col++) for (let b = 0; b < nb; b++) out.push(blocks[b][col]); // interleave
+  return out;
 }
 
-export function modulate(symbols, profileKey = 'ultrasonic', amplitude = 0.6) {
+/** One entry per 40 ms symbol: the tone index for each carrier. */
+export function packetToFrames(pkt, variant = 0, carriers = 1) {
+  const data = packetNibbles(pkt, variant);
+  const frames = PREAMBLES[variant].map(t => Array(carriers).fill(t));
+  for (let i = 0; i < data.length; i += carriers) frames.push(Array.from({ length: carriers }, (_, c) => data[i + c] ?? 0));
+  return frames;
+}
+export function packetToSymbols(pkt, variant = 0) {
+  return packetToFrames(pkt, variant, 1).map(f => f[0]);
+}
+
+export function modulate(frames, profileKey = 'ultrasonic', amplitude = 0.6) {
   const p = LINK_PROFILES[profileKey];
+  const C = p.bases.length;
+  const amp = amplitude / Math.sqrt(C);    // several carriers share the power; peaks stay below 1
   const ramp = 240;
-  const n = symbols.length * SYM_SAMPLES;
+  const n = frames.length * SYM_SAMPLES;
   const out = new Float32Array(n + 480);
-  let phase = 0;
-  for (let s = 0; s < symbols.length; s++) {
-    const w = 2 * Math.PI * (p.base + symbols[s] * p.step) / LINK_SAMPLE_RATE;
-    for (let j = 0; j < SYM_SAMPLES; j++) {
-      const i = s * SYM_SAMPLES + j;
-      const env = i < ramp ? i / ramp : i > n - ramp ? Math.max(0, (n - i) / ramp) : 1;
-      out[i] = amplitude * env * Math.sin(phase);
-      phase += w;
+  const phase = new Float64Array(C);
+  for (let s = 0; s < frames.length; s++) {
+    const f = typeof frames[s] === 'number' ? [frames[s]] : frames[s];
+    for (let c = 0; c < C; c++) {
+      const w = 2 * Math.PI * (p.bases[c] + f[c] * p.step) / LINK_SAMPLE_RATE;
+      let ph = phase[c];
+      for (let j = 0; j < SYM_SAMPLES; j++) {
+        const i = s * SYM_SAMPLES + j;
+        const env = i < ramp ? i / ramp : i > n - ramp ? Math.max(0, (n - i) / ramp) : 1;
+        out[i] += amp * env * Math.sin(ph);
+        ph += w;
+      }
+      phase[c] = ph % (2 * Math.PI);
     }
-    phase %= 2 * Math.PI;
   }
   return out;
 }
@@ -124,12 +153,18 @@ function softDecode(cw, conf, nsym) {
   return null;
 }
 
-/** Streaming demodulator for one frequency band. */
+/** Streaming demodulator for one profile (one or more carriers). */
 class BandReceiver {
   constructor(profile, onPacket) {
     this.p = profile;
+    this.C = profile.bases.length;
     this.onPacket = onPacket;
-    this.freqs = Array.from({ length: NT }, (_, k) => profile.base + k * profile.step);
+    this.freqs = profile.bases.flatMap(b => Array.from({ length: NT }, (_, k) => b + k * profile.step));
+    // Noise floor = the quietest moment of the last ~3 s (minimum statistics). It can't be
+    // dragged up by long transmissions, and it survives reset() after our own transmit.
+    this.blocks = [];
+    this.blockMin = Infinity;
+    this.blockN = 0;
     this.noise = 1e-7;
     this.reset();
   }
@@ -137,7 +172,7 @@ class BandReceiver {
   reset() {
     this.win = new Float32Array(WIN);
     this.hop = 0;
-    this.hist = new Map();   // hop index → { e: Float32Array(16), total }
+    this.hist = new Map();   // hop index → { e: Float32Array(16·C), tot: per-carrier totals, total }
     this.cand = null;        // sync candidate being refined
     this.frame = null;       // frame being decoded
   }
@@ -147,23 +182,31 @@ class BandReceiver {
   pushHop(samples) {
     this.win.copyWithin(0, HOP);
     this.win.set(samples, WIN - HOP);
-    const e = new Float32Array(NT);
+    const e = new Float32Array(NT * this.C);
+    const tot = new Float32Array(this.C);
     let total = 0;
-    for (let k = 0; k < NT; k++) {
-      const m = goertzelMagnitude(this.win, this.freqs[k], LINK_SAMPLE_RATE);
-      e[k] = m * m;
-      total += e[k];
+    for (let i = 0; i < e.length; i++) {
+      const m = goertzelMagnitude(this.win, this.freqs[i], LINK_SAMPLE_RATE);
+      e[i] = m * m;
+      tot[(i / NT) | 0] += e[i];
+      total += e[i];
     }
     const h = this.hop++;
-    this.hist.set(h, { e, total });
+    this.hist.set(h, { e, tot, total });
     this.hist.delete(h - 400);
-    if (!this.frame) this.noise = total < this.noise * 4 ? this.noise * 0.99 + total * 0.01 : this.noise * 1.002;
+    this.blockMin = Math.min(this.blockMin, total);
+    if (++this.blockN >= 50) {
+      this.blocks.push(this.blockMin);
+      if (this.blocks.length > 12) this.blocks.shift();
+      this.blockMin = Infinity; this.blockN = 0;
+    }
+    this.noise = Math.max(1e-12, this.blocks.length ? Math.min(...this.blocks, this.blockMin) : this.blockMin);
     if (this.frame) this._readFrame(h); else this._sync(h);
   }
 
-  _frac(h, k) {
+  _frac(h, c, k) {
     const x = this.hist.get(h);
-    return x && x.total > 0 ? x.e[k] / x.total : 0;
+    return x && x.tot[c] > 0 ? x.e[c * NT + k] / x.tot[c] : 0;
   }
 
   _sync(h) {
@@ -171,13 +214,14 @@ class BandReceiver {
     if (!this.hist.has(s)) return;
     let energy = 0;
     for (let i = 0; i < PRE_LEN; i++) energy += this.hist.get(s + i * SYM_HOPS).total;
-    const loud = energy / PRE_LEN > this.noise * 6;
+    const loud = energy / PRE_LEN > this.noise * 8;
     let score = 0, variant = 0;
     if (loud) {
       PREAMBLES.forEach((pre, v) => {
         let sc = 0;
-        for (let i = 0; i < PRE_LEN; i++) sc += this._frac(s + i * SYM_HOPS, pre[i]);
-        if (sc / PRE_LEN > score) { score = sc / PRE_LEN; variant = v; }
+        for (let i = 0; i < PRE_LEN; i++) for (let c = 0; c < this.C; c++) sc += this._frac(s + i * SYM_HOPS, c, pre[i]);
+        sc /= PRE_LEN * this.C;
+        if (sc > score) { score = sc; variant = v; }
       });
     }
     if (score > SYNC_THRESHOLD) {
@@ -195,31 +239,37 @@ class BandReceiver {
     }
   }
 
+  /** Best tone per carrier for data symbol `idx`. */
   _symbolAt(idx) {
     // Sum neighbouring windows in the later part of the symbol (less echo from the previous one)
-    const c = this.frame.s + (PRE_LEN + idx) * SYM_HOPS;
-    const acc = new Float32Array(NT);
+    const ctr = this.frame.s + (PRE_LEN + idx) * SYM_HOPS;
+    const acc = new Float32Array(NT * this.C);
     for (const d of [0, 1]) {
-      const x = this.hist.get(c + d);
-      if (x) for (let k = 0; k < NT; k++) acc[k] += x.e[k];
+      const x = this.hist.get(ctr + d);
+      if (x) for (let k = 0; k < acc.length; k++) acc[k] += x.e[k];
     }
-    let best = 0, second = 1;
-    if (acc[1] > acc[0]) { best = 1; second = 0; }
-    for (let k = 2; k < NT; k++) {
-      if (acc[k] > acc[best]) { second = best; best = k; } else if (acc[k] > acc[second]) second = k;
+    const out = [];
+    for (let c = 0; c < this.C; c++) {
+      const o = c * NT;
+      let best = 0, second = 1;
+      if (acc[o + 1] > acc[o]) { best = 1; second = 0; }
+      for (let k = 2; k < NT; k++) {
+        if (acc[o + k] > acc[o + best]) { second = best; best = k; } else if (acc[o + k] > acc[o + second]) second = k;
+      }
+      out.push({ best, conf: acc[o + best] / (acc[o + second] + 1e-12) });
     }
-    return { best, conf: acc[best] / (acc[second] + 1e-12) };
+    return out;
   }
 
   _readFrame(h) {
     const f = this.frame;
     while (f.syms.length < f.need) {
-      const centre = f.s + (PRE_LEN + f.syms.length) * SYM_HOPS;
+      const si = Math.floor(f.syms.length / this.C);
+      const centre = f.s + (PRE_LEN + si) * SYM_HOPS;
       if (h < centre + 1) return;            // not received yet
-      const sym = this._symbolAt(f.syms.length);
-      f.syms.push(sym.best); f.conf.push(sym.conf);
-      if (f.syms.length === HDR_SYMS) {
-        const hdr = softDecode(f.syms.slice(), f.conf.slice(), HDR_NSYM);
+      for (const t of this._symbolAt(si)) { f.syms.push(t.best); f.conf.push(t.conf); }
+      if (!f.header && f.syms.length >= HDR_SYMS) {
+        const hdr = softDecode(f.syms.slice(0, HDR_SYMS), f.conf.slice(0, HDR_SYMS), HDR_NSYM);
         if (!hdr) { this.frame = null; this.onPacket(null, this.p.key, 'header'); return; }
         f.prn = scrambler(f.variant);
         const header = toBytes(hdr.map(n => n ^ f.prn()));
@@ -276,7 +326,7 @@ const toBig = (bytes) => BigInt('0x' + Array.from(bytes, b => b.toString(16).pad
 const toBytes32 = (n) => Uint8Array.from(n.toString(16).padStart(64, '0').match(/../g), h => parseInt(h, 16));
 function modPow(b, e, m) { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; } return r; }
 
-function compressPoint(raw65) {
+export function compressPoint(raw65) {
   const out = new Uint8Array(33);
   out[0] = (raw65[64] & 1) ? 3 : 2;
   out.set(raw65.slice(1, 33), 1);
@@ -297,10 +347,26 @@ const subtle = () => globalThis.crypto.subtle;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+/** Fresh ECDH key pair + its 33-byte compressed public key. */
+export async function newKeyPair() {
+  const keys = await subtle().generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const pub = compressPoint(new Uint8Array(await subtle().exportKey('raw', keys.publicKey)));
+  return { keys, pub };
+}
+
 function nonce(dir, kind, seq) {
   const n = new Uint8Array(12);
-  n[0] = dir; n[1] = kind; n[11] = seq;
+  n[0] = dir; n[1] = kind;
+  n[8] = (seq >>> 24) & 255; n[9] = (seq >>> 16) & 255; n[10] = (seq >>> 8) & 255; n[11] = seq & 255;
   return n;
+}
+
+/** Rebuild a 32-bit counter from its low byte, using the value we expect next. */
+function unwrap(low, expect) {
+  let v = (expect & ~255) | low;
+  if (v < expect - 128) v += 256;
+  else if (v > expect + 128) v -= 256;
+  return v;
 }
 
 // ─── Layer 3/4: link session ───────────────────────────────────────────────
@@ -313,20 +379,22 @@ const realClock = {
 /**
  * new SonicLink({ transmit, onEvent, profile })
  *   transmit(Float32Array) → Promise resolved when the sound finished playing
- *   onEvent({ type, ... })  'state' | 'message' | 'progress' | 'log' | 'error'
+ *   onEvent({ type, ... })  'state' | 'message' | 'file' | 'progress' | 'incoming' | 'speed' | 'log' | 'error'
  * Feed microphone audio (48 kHz mono) with link.feed(samples).
  */
 export class SonicLink {
-  constructor({ transmit, onEvent = () => {}, profile = 'ultrasonic', clock = realClock, retries = 6 }) {
+  constructor({ transmit, onEvent = () => {}, profile = 'ultrasonic', clock = realClock, retries = 6, adaptive = true }) {
     this.transmitFn = transmit;
     this.emit = onEvent;
     this.profile = profile;
     this.clock = clock;
     this.retries = retries;
+    this.adaptive = adaptive;
     this.demod = new LinkDemodulator((pkt, band, err) => this._onPacket(pkt, band, err));
     this.txChain = Promise.resolve();
     this.muted = false;
     this.waiters = [];
+    this.queue = [];
     this._resetSession();
   }
 
@@ -336,12 +404,23 @@ export class SonicLink {
     this.session = 0;
     this.key = null;
     this.safetyCode = null;
-    this.txSeq = 0;
-    this.rxSeen = new Set();
     this.lastHelloAck = null;
     this.pairMaterial = null;
-    this.inbox = new Map(); // msgId → { total, parts }
+    this.txSeq = 1;              // data packet counter (0 = CONFIRM)
+    this.rxNext = 1;             // lowest data counter not yet received
+    this.rxGot = new Set();
+    this.ackTx = 1;              // ACK counters (0 = CONFIRM's ACK)
+    this.ackRx = 0;
+    this.ackWaiter = null;
+    this.inbox = new Map();      // msgId → { kind, total, parts, got }
     this.msgCounter = 0;
+    this.fast = !!FAST_OF[this.profile];
+    this.cleanBursts = 0;
+    this.fastPenalty = 2;        // clean far bursts needed before trying near again (doubles on failure)
+    for (const q of this.queue || []) q.reject(new Error('Disconnected'));
+    this.queue = [];
+    if (this.quietTimer) this.clock.clearTimeout(this.quietTimer);
+    this.quietTimer = null;
   }
 
   _setState(state, extra = {}) {
@@ -354,7 +433,7 @@ export class SonicLink {
   feed(samples) { if (!this.muted) this.demod.push(samples); }
 
   // ── transmit (serialised; mutes own mic while sending) ──
-  _send(pkt, variant = 0) {
+  _send(pkt, variant = 0, profileKey = null) {
     const run = async () => {
       // Turnaround gap: give the other device time to switch its microphone back on
       const gap = (this.lastRxAt || 0) + 350 - this.clock.now();
@@ -363,9 +442,11 @@ export class SonicLink {
       for (let waited = 0; this.demod.busy && waited < 12000; waited += 200) {
         await new Promise(r => this.clock.setTimeout(r, 200));
       }
-      const pcm = modulate(packetToSymbols({ session: this.session, ...pkt }, variant % 4), this.txProfile || this.profile);
+      const prof = profileKey || this.txProfile || this.profile;
+      const pcm = modulate(packetToFrames({ session: this.session, ...pkt }, variant % 4, carriersOf(prof)), prof);
       this.muted = true;
-      this._log(`→ ${PKT_NAME[pkt.type]}${pkt.type === PKT.DATA || pkt.type === PKT.ACK ? ' #' + pkt.seq : ''} (${(pcm.length / LINK_SAMPLE_RATE).toFixed(1)} s)`);
+      const numbered = isData(pkt.type) || pkt.type === PKT.ACK;
+      this._log(`→ ${PKT_NAME[pkt.type]}${numbered ? ' #' + pkt.seq : ''} ${prof === 'ultrafast' ? '⚡' : ''}(${(pcm.length / LINK_SAMPLE_RATE).toFixed(1)} s)`);
       try { await this.transmitFn(pcm); } finally {
         await new Promise(r => this.clock.setTimeout(r, 150)); // let room echo die out
         this.demod.reset();
@@ -376,9 +457,9 @@ export class SonicLink {
     return this.txChain;
   }
 
-  _reply(pkt, variant = 0) { return this._send(pkt, variant); }
+  _reply(pkt, variant = 0, profileKey = null) { return this._send(pkt, variant, profileKey); }
 
-  /** Send pkt and wait for a matching reply, re-sending on timeout. */
+  /** Send pkt and wait for a matching reply, re-sending on timeout. (Pairing only.) */
   async _sendReliable(pkt, match, replyPayloadLen) {
     for (let attempt = 1; attempt <= this.retries; attempt++) {
       if (this.state === 'idle') throw new Error('Disconnected');
@@ -410,7 +491,7 @@ export class SonicLink {
     });
   }
 
-  // ── public API ──
+  // ── public API: pairing ──
   /** Start listening for a device that wants to connect. */
   listen() {
     this._resetSession();
@@ -454,42 +535,37 @@ export class SonicLink {
     this.txProfile = band || this.profile;
     this._setState('connecting');
     try {
-      this.keys = await subtle().generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-      this.myPub = compressPoint(new Uint8Array(await subtle().exportKey('raw', this.keys.publicKey)));
+      ({ keys: this.keys, pub: this.myPub } = await newKeyPair());
       const reply = await this._sendReliable({ type: PKT.HELLO, seq: 0, payload: this.myPub },
         p => p.type === PKT.HELLO_ACK, 33);
-      await this._deriveKey(reply.payload, this.myPub, reply.payload);
+      await this._deriveKey(reply.payload);
       this._setState('securing');
       const confirm = await this._encrypt(0, PKT.CONFIRM, enc.encode('SONIC-LINK-OK'));
       await this._sendReliable({ type: PKT.CONFIRM, seq: 0, payload: confirm }, p => p.type === PKT.ACK && p.seq === 0, 8);
-      this.txSeq = 1;
       this._setState('connected');
     } catch (e) {
       this._fail(e);
     }
   }
 
-  /** Send a text message (encrypted, chunked, acknowledged). */
-  async sendMessage(text) {
-    if (this.state !== 'connected') throw new Error('Not connected');
-    const bytes = enc.encode(text);
-    if (bytes.length > MAX_MESSAGE_BYTES) throw new Error(`Message too long (max ${MAX_MESSAGE_BYTES} bytes)`);
-    const id = (this.msgCounter++) & 0xff;
-    const total = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
-    for (let i = 0; i < total; i++) {
-      if (this.txSeq > 255) throw new Error('Session limit reached — reconnect to continue');
-      const seq = this.txSeq++;
-      const plain = new Uint8Array([id, i, total, ...bytes.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES)]);
-      const payload = await this._encrypt(seq, PKT.DATA, plain);
-      this.emit({ type: 'progress', id, part: i + 1, total });
-      await this._sendReliable({ type: PKT.DATA, seq, payload }, p => p.type === PKT.ACK && p.seq === seq, 8);
-    }
-    return id;
+  /**
+   * Pair without the sound handshake: the two public keys were swapped another way
+   * (pairing code through the cloud). Same key derivation and safety code as over sound.
+   */
+  async attachPeer({ role, session, keys, myPub, peerPub }) {
+    this._resetSession();
+    this.role = role;
+    this.session = session;
+    this.txProfile = this.profile;
+    this.keys = keys;
+    this.myPub = myPub;
+    await this._deriveKey(peerPub);
+    this._setState('connected');
   }
 
   /**
-   * Secrets for a faster second channel (e.g. WebRTC), derived from the same sound key exchange.
-   * roomId: 32 hex chars both devices compute independently (never sent over sound).
+   * Secrets for a faster second channel (e.g. WebRTC), derived from the same key exchange.
+   * roomId: 32 hex chars both devices compute independently (never transmitted).
    * key: AES-GCM key for sealing that channel's setup data.
    */
   async pairing() {
@@ -505,6 +581,7 @@ export class SonicLink {
     this.beaconToken = null;
     for (const w of this.waiters) w.resolve(null);
     this.waiters = [];
+    this.ackWaiter?.(null);
     this._resetSession();
     this._setState('idle');
   }
@@ -515,8 +592,106 @@ export class SonicLink {
     this._setState('idle');
   }
 
+  // ── public API: data stream ──
+  /** Queue a text message (any length). Resolves when the other device has all of it. */
+  sendMessage(text) {
+    const bytes = enc.encode(text);
+    if (bytes.length > MAX_MESSAGE_BYTES) return Promise.reject(new Error(`Message too long (max ${MAX_MESSAGE_BYTES} bytes)`));
+    return this._enqueue(0, bytes);
+  }
+
+  /** Queue a file ({ name, type, bytes: Uint8Array }) to stream over sound. */
+  sendFile({ name, type = '', bytes }) {
+    if (bytes.length > MAX_SOUND_FILE_BYTES) return Promise.reject(new Error(`File too large for sound (max ${MAX_SOUND_FILE_BYTES / 1024} KB)`));
+    const head = enc.encode(JSON.stringify({ name: String(name).slice(0, 120), type }));
+    const all = new Uint8Array(head.length + 1 + bytes.length);
+    all.set(head); all.set(bytes, head.length + 1);
+    return this._enqueue(1, all);
+  }
+
+  get queued() { return this.queue.length; }
+
+  _enqueue(kind, bytes) {
+    if (this.state !== 'connected') return Promise.reject(new Error('Not connected'));
+    return new Promise((resolve, reject) => {
+      const id = (this.msgCounter++) & 0xff;
+      this.queue.push({ id, kind, bytes, resolve, reject });
+      this._pump();
+    });
+  }
+
+  async _pump() {
+    if (this.pumping) return;
+    this.pumping = true;
+    try {
+      while (this.queue.length && this.state === 'connected') {
+        const item = this.queue[0];
+        try { await this._sendItem(item); item.resolve(item.id); } catch (e) { item.reject(e); }
+        if (this.queue[0] === item) this.queue.shift();
+      }
+    } finally { this.pumping = false; }
+  }
+
+  _dataProfile() {
+    const base = this.txProfile || this.profile;
+    return this.fast && FAST_OF[base] ? FAST_OF[base] : base;
+  }
+
+  /** Adaptive speed: drop to the far (robust) mode after a bad burst, retry near after good ones. */
+  _speedResult(ok, usedFast) {
+    if (!this.adaptive || !FAST_OF[this.txProfile || this.profile]) return;
+    if (usedFast && !ok) {
+      this.fast = false; this.cleanBursts = 0; this.fastPenalty = Math.min(32, this.fastPenalty * 2);
+      this.emit({ type: 'speed', fast: false }); this._log('speed: far (robust)');
+    } else if (usedFast && ok) this.fastPenalty = 2;
+    else if (!usedFast && (ok ? ++this.cleanBursts >= this.fastPenalty : (this.cleanBursts = 0, false))) {
+      this.fast = true; this.emit({ type: 'speed', fast: true }); this._log('speed: near (fast)');
+    }
+  }
+
+  async _sendItem(item) {
+    const { id, kind, bytes } = item;
+    const total = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES));
+    let next = 0, done = 0;
+    const inflight = [];
+    while (done < total) {
+      if (this.state !== 'connected') throw new Error('Disconnected');
+      while (inflight.length < WINDOW && next < total) {
+        const seq = this.txSeq++;
+        const plain = new Uint8Array([id, kind, next >> 8, next & 255, total >> 8, total & 255, ...bytes.subarray(next * CHUNK_BYTES, (next + 1) * CHUNK_BYTES)]);
+        inflight.push({ seq, payload: await this._encrypt(seq, PKT.DATA, plain), tries: 0 });
+        next++;
+      }
+      const prof = this._dataProfile();
+      const usedFast = prof !== (this.txProfile || this.profile);
+      const gotAck = new Promise(r => { this.ackWaiter = r; });
+      inflight.forEach((p, i) => {
+        this._send({ type: PKT.DATA_END + (inflight.length - 1 - i), seq: p.seq & 255, payload: p.payload }, p.tries, prof);
+        p.tries++;
+      });
+      await this.txChain;
+      const ack = await Promise.race([gotAck, this._timeout(packetDurationMs(14) + 2500 + Math.random() * 800)]);
+      this.ackWaiter = null;
+      const before = inflight.length;
+      if (ack) {
+        for (let i = inflight.length - 1; i >= 0; i--) {
+          const s = inflight[i].seq;
+          const off = s - ack.next - 1;
+          if (s < ack.next || (off >= 0 && off < 16 && (ack.bitmap >> off) & 1)) inflight.splice(i, 1);
+        }
+      } else {
+        this._log(`↻ no ACK — re-sending ${inflight.length}`);
+      }
+      const delivered = before - inflight.length;
+      done += delivered;
+      this._speedResult(!!ack && delivered * 2 >= before, usedFast);
+      this.emit({ type: 'progress', id, part: done, total, kind });
+      if (inflight.some(p => p.tries >= MAX_TRIES)) throw new Error('No answer from the other device');
+    }
+  }
+
   // ── crypto ──
-  async _deriveKey(peerPub, pubA, pubB) {
+  async _deriveKey(peerPub) {
     const peer = await subtle().importKey('raw', decompressPoint(peerPub), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
     const secret = new Uint8Array(await subtle().deriveBits({ name: 'ECDH', public: peer }, this.keys.privateKey, 256));
     const [A, B] = this.role === 'initiator' ? [this.myPub, peerPub] : [peerPub, this.myPub];
@@ -542,16 +717,41 @@ export class SonicLink {
     } catch (_) { return null; }
   }
 
-  async _sendAck(seq, variant) {
-    const payload = await this._encrypt(seq, PKT.ACK, new Uint8Array(0));
-    return this._reply({ type: PKT.ACK, seq, payload }, variant);
+  async _sendDataAck(band, variant) {
+    if (this.quietTimer) { this.clock.clearTimeout(this.quietTimer); this.quietTimer = null; }
+    let bitmap = 0;
+    for (let i = 0; i < 16; i++) if (this.rxGot.has(this.rxNext + 1 + i)) bitmap |= 1 << i;
+    const n = this.rxNext;
+    const ctr = this.ackTx++;
+    const payload = await this._encrypt(ctr, PKT.ACK, new Uint8Array([n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255, bitmap >> 8, bitmap & 255]));
+    return this._reply({ type: PKT.ACK, seq: ctr & 255, payload }, variant, band);
+  }
+
+  _deliver(plain) {
+    const [id, kind, iH, iL, tH, tL] = plain;
+    const idx = (iH << 8) | iL, total = (tH << 8) | tL;
+    let m = this.inbox.get(id);
+    if (!m || m.total !== total || m.kind !== kind) { m = { kind, total, parts: [], got: 0 }; this.inbox.set(id, m); }
+    if (m.parts[idx]) return;
+    m.parts[idx] = plain.slice(6);
+    m.got++;
+    if (m.got < m.total) { this.emit({ type: 'incoming', id, part: m.got, total: m.total, kind }); return; }
+    this.inbox.delete(id);
+    const all = new Uint8Array(m.parts.reduce((s, p) => s + p.length, 0));
+    let o = 0; for (const p of m.parts) { all.set(p, o); o += p.length; }
+    if (kind === 0) { this.emit({ type: 'message', text: dec.decode(all) }); return; }
+    const cut = all.indexOf(0);
+    let meta = {};
+    try { meta = JSON.parse(dec.decode(all.subarray(0, cut))); } catch (_) {}
+    this.emit({ type: 'file', name: String(meta.name || 'file'), mime: String(meta.type || ''), bytes: all.slice(cut + 1) });
   }
 
   // ── receive path ──
   async _onPacket(pkt, band, err) {
     this.lastRxAt = this.clock.now();
     if (!pkt) { this._log(`✗ damaged packet (${err})`); return; }
-    this._log(`← ${PKT_NAME[pkt.type]}${pkt.type === PKT.DATA || pkt.type === PKT.ACK ? ' #' + pkt.seq : ''} (${band})`);
+    const numbered = isData(pkt.type) || pkt.type === PKT.ACK;
+    this._log(`← ${PKT_NAME[pkt.type]}${numbered ? ' #' + pkt.seq : ''} (${band})`);
 
     // Joiner: a broadcaster nearby — connect to it on the band we heard it
     if (pkt.type === PKT.BEACON) {
@@ -570,9 +770,8 @@ export class SonicLink {
         this.state = 'securing'; // claim synchronously so a repeated HELLO can't start a 2nd exchange
         this.session = pkt.session;
         this.txProfile = band;            // answer on the band we were called on
-        this.keys = await subtle().generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
-        this.myPub = compressPoint(new Uint8Array(await subtle().exportKey('raw', this.keys.publicKey)));
-        await this._deriveKey(pkt.payload, pkt.payload, this.myPub);
+        ({ keys: this.keys, pub: this.myPub } = await newKeyPair());
+        await this._deriveKey(pkt.payload);
         this.lastHelloAck = { type: PKT.HELLO_ACK, seq: 0, payload: this.myPub };
         this._setState('securing');
       }
@@ -581,10 +780,10 @@ export class SonicLink {
     }
     if (!this.session || pkt.session !== this.session) return; // someone else's conversation
 
-    // Initiator side matches replies here
+    // Pairing replies (HELLO_ACK, ACK of CONFIRM)
     for (const w of [...this.waiters]) {
       if (w.match(pkt)) {
-        if (pkt.type === PKT.ACK && !(await this._decrypt(pkt.seq, PKT.ACK, pkt.payload))) continue; // forged ACK
+        if (pkt.type === PKT.ACK && !(await this._decrypt(0, PKT.ACK, pkt.payload))) continue; // forged ACK
         this.waiters = this.waiters.filter(x => x !== w);
         w.resolve(pkt);
         return;
@@ -594,32 +793,47 @@ export class SonicLink {
     if (pkt.type === PKT.CONFIRM && this.key) {
       const ok = await this._decrypt(0, PKT.CONFIRM, pkt.payload);
       if (ok && dec.decode(ok) === 'SONIC-LINK-OK') {
-        if (this.state !== 'connected') { this.txSeq = 1; this._setState('connected'); }
-        this._sendAck(0, pkt.variant);
+        if (this.state !== 'connected') this._setState('connected');
+        const payload = await this._encrypt(0, PKT.ACK, new Uint8Array(0));
+        this._reply({ type: PKT.ACK, seq: 0, payload }, pkt.variant);
       }
       return;
     }
 
-    if (pkt.type === PKT.DATA && this.state === 'connected') {
-      const plain = await this._decrypt(pkt.seq, PKT.DATA, pkt.payload);
-      if (!plain) { this._log('✗ message failed authentication — ignored'); return; }
-      if (!this.rxSeen.has(pkt.seq)) {
-        this.rxSeen.add(pkt.seq);
-        const [id, idx, total] = plain;
-        const entry = this.inbox.get(id) || { total, parts: [] };
-        entry.parts[idx] = plain.slice(3);
-        this.inbox.set(id, entry);
-        const have = entry.parts.filter(Boolean).length;
-        if (have === entry.total) {
-          const all = new Uint8Array(entry.parts.reduce((s, p) => s + p.length, 0));
-          let o = 0; for (const p of entry.parts) { all.set(p, o); o += p.length; }
-          this.inbox.delete(id);
-          this.emit({ type: 'message', text: dec.decode(all) });
-        } else {
-          this.emit({ type: 'incoming', part: have, total: entry.total });
-        }
+    if (this.state !== 'connected') return;
+
+    if (pkt.type === PKT.ACK) {
+      const ctr = unwrap(pkt.seq, this.ackRx + 1);
+      const plain = await this._decrypt(ctr, PKT.ACK, pkt.payload);
+      if (!plain || plain.length !== 6) return; // forged, or CONFIRM's ACK repeated
+      this.ackRx = Math.max(this.ackRx, ctr);
+      const next = ((plain[0] << 24) | (plain[1] << 16) | (plain[2] << 8) | plain[3]) >>> 0;
+      this.ackWaiter?.({ next, bitmap: (plain[4] << 8) | plain[5] });
+      return;
+    }
+
+    if (isData(pkt.type)) {
+      const full = unwrap(pkt.seq, this.rxNext);
+      const plain = await this._decrypt(full, PKT.DATA, pkt.payload);
+      if (!plain) { this._log('✗ packet failed authentication — ignored'); return; }
+      if (full >= this.rxNext && !this.rxGot.has(full)) {
+        this.rxGot.add(full);
+        this._deliver(plain);
+        while (this.rxGot.has(this.rxNext)) { this.rxGot.delete(this.rxNext); this.rxNext++; }
       }
-      this._sendAck(pkt.seq, pkt.variant); // always ACK (the previous ACK may have been lost)
+      // ACK at the end of a burst; if the last packet of the burst was lost, ACK after a quiet spell
+      // (the header says how many packets are still coming, so we never talk over the sender)
+      const more = remainingAfter(pkt.type);
+      if (!more) this._sendDataAck(band, pkt.variant);
+      else {
+        if (this.quietTimer) this.clock.clearTimeout(this.quietTimer);
+        const check = () => {
+          if (this.demod.busy) { this.quietTimer = this.clock.setTimeout(check, 400); return; } // a packet is arriving
+          this.quietTimer = null;
+          this._sendDataAck(band, pkt.variant);
+        };
+        this.quietTimer = this.clock.setTimeout(check, more * (packetDurationMs(pkt.payload.length, carriersOf(band)) + 400) + 1200);
+      }
     }
   }
 }

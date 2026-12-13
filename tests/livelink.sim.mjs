@@ -22,10 +22,10 @@ function room(pcm, g) {
 }
 const plays = []; // { to, pcm, start, end, resolve }
 function makeSide(name, other) {
-  const side = { name, events: [], msgs: [] };
+  const side = { name, events: [], msgs: [], files: [] };
   side.link = new L.SonicLink({
-    profile, clock,
-    onEvent: e => { side.events.push(e); if (e.type === 'message') side.msgs.push(e.text); if (opts.verbose && e.type !== 'progress') console.log(`[${(T / SR).toFixed(2)}s] ${name}:`, e.type, e.text || e.state || e.message || '', e.safetyCode ? 'SAS ' + e.safetyCode : ''); },
+    profile, clock, adaptive: opts.adaptive ?? true,
+    onEvent: e => { side.events.push(e); if (e.type === 'message') side.msgs.push(e.text); if (e.type === 'file') side.files.push(e); if (opts.verbose && e.type !== 'progress') console.log(`[${(T / SR).toFixed(2)}s] ${name}:`, e.type, e.text || e.state || e.message || '', e.safetyCode ? 'SAS ' + e.safetyCode : ''); },
     transmit: pcm => new Promise(resolve => {
       const drop = rnd() < loss; // whole-packet loss (someone coughs / door slams)
       plays.push({ to: other(), pcm: drop ? room(pcm.map(() => (rnd() - .5) * 0.5), gain) : room(pcm, gain), start: T, end: T + pcm.length, resolve });
@@ -69,13 +69,19 @@ if (ok) { const [pa, pb] = [await A.link.pairing(), await B.link.pairing()]; ok 
 const result = { mode: opts.pair ? 'pair' : 'connect', profile, gain, noise, loss, handshake: ok ? `${handshakeS.toFixed(1)}s SAS ${A.link.safetyCode}` : 'FAILED ' + A.link.state + '/' + B.link.state };
 if (ok) {
   const m1 = 'Hi B — meet at gate 4 at 6:30 🚪';
-  const long = 'Long message test: ' + 'The quick brown fox jumps over the lazy dog. '.repeat(4);
   let t1 = T; A.link.sendMessage(m1).catch(e => result.err = e.message);
-  await run(() => B.msgs.length >= 1, 120); result.msg1 = B.msgs[0] === m1 ? `ok ${((T - t1) / SR).toFixed(1)}s` : 'FAIL';
+  await run(() => B.msgs.length >= 1 || result.err, 300); result.msg1 = B.msgs[0] === m1 ? `ok ${((T - t1) / SR).toFixed(1)}s` : 'FAIL';
   t1 = T; B.link.sendMessage('Got it, see you 👍').catch(e => result.err = e.message);
-  await run(() => A.msgs.length >= 1, 120); result.reply = A.msgs[0] === 'Got it, see you 👍' ? `ok ${((T - t1) / SR).toFixed(1)}s` : 'FAIL';
-  t1 = T; A.link.sendMessage(long).catch(e => result.err = e.message);
-  await run(() => B.msgs.length >= 2, 240); result.long = B.msgs[1] === long ? `ok ${long.length}B ${((T - t1) / SR).toFixed(1)}s` : 'FAIL';
+  await run(() => A.msgs.length >= 1 || result.err, 300); result.reply = A.msgs[0] === 'Got it, see you 👍' ? `ok ${((T - t1) / SR).toFixed(1)}s` : 'FAIL';
+  // a bigger file streamed over sound (several bursts)
+  const size = opts.file ?? 1500;
+  const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 31 + 7) & 255);
+  t1 = T; A.link.sendFile({ name: 'notes.bin', type: 'application/octet-stream', bytes }).catch(e => result.err = e.message);
+  await run(() => B.files.length >= 1 || result.err, 1800);
+  const f = B.files[0];
+  const secs = (T - t1) / SR;
+  result.file = f && f.bytes.length === size && f.bytes.every((v, i) => v === bytes[i]) ? `ok ${size}B ${secs.toFixed(1)}s = ${(size * 8 / secs).toFixed(0)} bit/s` : 'FAIL';
+  result.speedChanges = A.events.filter(e => e.type === 'speed').map(e => e.fast ? 'near' : 'far').join(',') || 'none';
   result.retries = [...A.events, ...B.events].filter(e => e.type === 'log' && e.text.startsWith('↻')).length;
   result.crcErrors = [...A.events, ...B.events].filter(e => e.type === 'log' && e.text.includes('damaged')).length;
 }

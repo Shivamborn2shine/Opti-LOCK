@@ -48,29 +48,31 @@ Sonic-LOCK lets you send a private message that opens **only when the receiver's
 
 ---
 
-## 4b. Pair nearby: connect two devices with sound
+## 4b. Pair nearby: talk over sound
 
-Use this when the other person is **in the same room**. There is no link, code or account to share: the two devices find each other through their speakers and microphones, then talk directly.
+Use this when the other person is **near you**. After pairing, messages and files travel **through the speakers and microphones** — no internet needed for the data.
 
 1. Open Sonic-LOCK on both devices and select the **Pair nearby** tab.
-2. **Pick the sound.** Both devices must choose the same option: **Same room** (silent) or **Noisy room / far apart** (soft beeps).
-3. Put the devices close together (under 1 m) with the volume up.
-4. On **one** device press **Broadcast**. It starts calling out with short sound beacons.
-5. On the **other** device press **Find nearby device**. It hears the beacon and pairs on its own. Keys are exchanged over sound; this takes about **20 seconds**.
-6. When both show **Paired**, check that **both screens show the same 6-digit safety code**. If the codes differ, someone may be interfering, so disconnect.
-7. The app then opens the **fast link** by itself (a few seconds):
-   - **Fast link on · same Wi-Fi**: messages and files go straight across your local network.
-   - **Fast link on · peer-to-peer**: different networks; still device-to-device over the internet.
-   - **Sound only**: no direct route (e.g. no internet at all, or a network that blocks peer-to-peer). Text still works over sound, just slowly.
-8. Type a message and press **Send**, or press 📎 to send a file (up to 100 MB, fast link only). It shows **delivered** when the other device confirms.
+2. **Choose the sound** (both devices the same):
+   - **Silent** — inaudible 17.5–20 kHz. Best for being unnoticed; works up to a few metres.
+   - **Audible** — soft beeps at 0.6–2.9 kHz. Reaches farther and copes with noisy rooms.
+3. **Choose how to pair:**
+   - **With sound** (no internet, ~20 s): on one device press **Broadcast**, on the other **Find nearby device**. Keep them close while pairing.
+   - **With a code** (cloud, ~3 s): on one device press **Create code**, type the 8-character code on the other and press **Join**. The code works once, for 5 minutes.
+   - Optional tick: **Also open a fast Wi-Fi/internet link** — if both devices can reach each other online, big files go that way and sound stays as the backup. Leave it off for **sound only**.
+4. When both show **Paired**, check that **both screens show the same 6-digit safety code**. If they differ, disconnect.
+5. Type messages (any length) or press 📎 to send a file. You can send several in a row; they queue up. Each shows **delivered** when the other device confirms it.
 
-| Good to know | |
+**How the sound channel works**
+
+| | |
 | :--- | :--- |
-| What the cloud sees | Only while opening the fast link: two short **encrypted** blobs (the connection details), kept for a few seconds and deleted as soon as they are picked up. Per pairing that's about 3 writes and 4 reads — well inside Firebase's free tier. Messages and files never touch the server. |
-| No cloud set up? | In Demo mode (or with no internet) the fast link can only be opened between two tabs of the same browser; otherwise chat continues over sound. |
-| Security | The pairing key is agreed over sound (ECDH P-256), so only a device in the room gets it. It seals the connection details (AES-256-GCM), and the encrypted direct channel (WebRTC DTLS) is locked to those details, so neither the server nor anyone else can step in. The safety code protects the sound step. |
-| Sound-only speed | About 100 bits per second. Short texts only (max 600 bytes), one at a time; damaged packets are repaired or re-sent automatically. |
-| "not confirmed" | The message was sent, but the confirmation never came back. It may still have arrived, so ask the other person. |
+| Two speeds, switched automatically | **Near** (silent band only): 3 tones at once, ≈ 140 bit/s (≈ 17 bytes/s) — a one-line message in about 3 s. **Far**: 1 strong tone, ≈ 50 bit/s, works at lower signal. The sender drops to far when packets get lost and tries near again later. |
+| Unlimited stream | No message-count or session limit. Data goes in bursts of 4 packets; the receiver confirms each burst once and only missing pieces are re-sent. Files up to 512 KB over sound (≈ 1 KB per minute — fine for notes, keys, small images). |
+| Error repair | Reed–Solomon error correction inside every packet, CRC check, automatic re-send. |
+| What limits speed and range | Physics: phones only have about 2.5 kHz of usable inaudible band, and high frequencies fade quickly in air. Silent mode is for the same room; Audible reaches farther. Volume up and a clear line between the devices help most. |
+| What the cloud sees | Only for **code** pairing or the optional fast link: two short **encrypted** blobs, deleted as soon as they are picked up (≈ 3 writes, a few reads). Messages sent over sound never touch any server. |
+| Security | ECDH P-256 key agreement (over sound, or via the code), AES-256-GCM on every packet and every acknowledgement, safety code against a man in the middle. The pairing code is stretched with PBKDF2 and only locates the meeting point — the actual key is never sent anywhere. |
 
 ---
 
@@ -139,7 +141,7 @@ npm run dev
 ```
 Open the printed `http://localhost:5173` address. Demo mode works straight away.
 
-**Automated tests:** `npm test` runs the Morse, Reed–Solomon, backend (including the pairing relay) and sound-file tests. `npm run sim` simulates two devices in a noisy, echoing room; `npm run sim -- '{"pair":true}'` runs the Broadcast / Find nearby pairing.
+**Automated tests:** `npm test` runs the Morse, Reed–Solomon, backend (including the pairing relay) and sound-file tests. `npm run sim` simulates two devices in a noisy, echoing room; `npm run sim -- '{"pair":true}'` runs the Broadcast / Find nearby pairing; add `"gain":0.006` (weak signal) or `"loss":0.2` (lost packets) to see the automatic speed fallback, `"file":1500` sets the size of the file streamed over sound.
 
 **Pair nearby** pairs with no backend at all. The fast link uses `api/pair.js` (same Vercel + Firestore setup as below, nothing extra to configure) only to swap two sealed connection blobs.
 
