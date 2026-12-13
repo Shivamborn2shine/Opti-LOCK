@@ -13,6 +13,7 @@
     "sim": "node tests/livelink.sim.mjs"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "firebase": "^11.6.0",
     "firebase-admin": "^13.10.0",
     "lucide-react": "^0.468.0",

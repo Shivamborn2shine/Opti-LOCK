@@ -4,7 +4,7 @@ import {
   ShieldCheck, LockKeyhole, ScanLine, Send, ArrowRight, Copy, Check, Clock3,
   KeyRound, Mic, AlertTriangle, CircleCheck, X, Eye, RefreshCw, MessageSquareLock,
   Shield, Radio, Sparkles, Waves, Play, Square, Repeat, ExternalLink, Activity, EarOff,
-  Download, Upload, Volume2, Users, PhoneCall, FileAudio
+  Download, Upload, Volume2, Users, PhoneCall, FileAudio, Share2
 } from 'lucide-react';
 import { configured, callFunction } from './firebase';
 import { encryptMessage, decryptMessage } from './crypto';
@@ -18,6 +18,7 @@ import {
   generateMorseWavBlob, decodeMorseWavFile, simulateMorseLoopback
 } from './morseEngine';
 import LiveLink from './LiveLink';
+import { makeUnlockSoundFile, shareOrDownload } from './soundFile';
 import './styles.css';
 
 // How the sender delivers the unlock sound. Chooses the frequency automatically.
@@ -27,7 +28,7 @@ const DELIVERY_OPTIONS = [
   { key: 'call', icon: PhoneCall, title: 'On a call', sub: 'Soft beeps', profile: 'audible',
     tip: 'Phone and video calls cut out silent frequencies, so soft beeps are used. Turn off noise cancellation in your call app if you can, and put the call on speaker.' },
   { key: 'recording', icon: FileAudio, title: 'Send a recording', sub: 'Voice note', profile: 'audible',
-    tip: 'Record a voice note (WhatsApp, Telegram…) while the sound plays and send it. The receiver plays it near their mic or uploads it.' }
+    tip: 'Tap "Share sound file" to send a small MP3 through WhatsApp, Telegram, email…, or record a voice note while the sound plays. The receiver uploads it or plays it near their mic.' }
 ];
 
 function App() {
@@ -258,6 +259,19 @@ function App() {
     setSonicSymbol(-1);
     setSonicRunning(false);
     setSonicProgress(0);
+  }
+
+  // Share the unlock sound as a small MP3 (works on WhatsApp, Telegram, email…)
+  async function shareKeyAudio() {
+    if (!created?.challengeCode) return;
+    try {
+      const file = makeUnlockSoundFile(created.challengeCode, sonicSpeed);
+      const how = await shareOrDownload(file);
+      if (how === 'shared') setNotice('Unlock sound shared. Send it separately from the link (e.g. a different app).');
+      if (how === 'downloaded') setNotice(`unlock-sound.mp3 downloaded (${Math.round(file.size / 1024)} KB). Send it to the receiver in any app — separately from the link.`);
+    } catch (e) {
+      setError(e.message);
+    }
   }
 
   function downloadKeyAudio() {
@@ -812,8 +826,8 @@ function App() {
                         {sonicRunning ? <><Square size={16} /> Stop sound</> : <><Play size={16} /> Play unlock sound</>}
                       </button>
                       {delivery === 'recording' && (
-                        <button type="button" className="secondary" onClick={downloadKeyAudio} style={{ marginTop: '8px' }}>
-                          <Download size={15} /> Download sound file instead
+                        <button type="button" className="secondary" onClick={isMorse ? shareKeyAudio : downloadKeyAudio} style={{ marginTop: '8px' }}>
+                          {isMorse ? <><Share2 size={15} /> Share sound file (MP3)</> : <><Download size={15} /> Download sound file (WAV)</>}
                         </button>
                       )}
                     </div>

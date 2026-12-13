@@ -78,9 +78,9 @@ The sender picks one of three options in Step 3. The app chooses the right frequ
 | :--- | :--- | :--- | :--- |
 | **Next to me** | Both people are in the same room | **Silent** (18.5 kHz) | Keep devices within about 1 m in a quiet room. Turn the volume up. |
 | **On a call** | Phone or video call | **Soft beeps** (1 kHz) | Calls remove silent frequencies, so beeps are used. Use speakerphone and turn off noise cancellation if your call app has it. |
-| **Send a recording** | You can't be together or on a call | **Soft beeps** (1 kHz) | Record a voice note while the sound plays, or press **Download sound file instead**. Send it **through a different app** from the link. |
+| **Send a recording** | You can't be together or on a call | **Soft beeps** (1 kHz) | Press **Share sound file (MP3)**: on a phone it opens the share menu (WhatsApp, Telegram, Gmail…); on a computer it downloads a ~100 KB `unlock-sound.mp3`. Or record a voice note while the sound plays. Send it **through a different app** from the link. |
 
-**Why not just send a `.wav` file?** Many chat apps don't handle `.wav` files well, so a normal voice note works instead. Tested: a voice note compressed down to 12 kbps still unlocks the message. The *silent* sound does **not** survive voice-note compression, which is why recordings always use soft beeps.
+**Why MP3 and not `.wav`?** WAV files are large (≈2.5 MB) and many chat apps refuse or won't play them. The app exports a ≈100 KB MP3 that every platform accepts; the code is played twice inside it. Tested: it unlocks directly and after being re-compressed to 16 kbps like WhatsApp does. Tested: a voice note compressed down to 12 kbps still unlocks the message. The *silent* sound does **not** survive voice-note compression, which is why recordings always use soft beeps.
 
 ---
 

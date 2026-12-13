@@ -1,5 +1,5 @@
 // npm test — runs every unit test and prints a pass/fail table.
-const suites = ['./morse.test.mjs', './rs16.test.mjs', './backend.test.mjs'];
+const suites = ['./morse.test.mjs', './rs16.test.mjs', './backend.test.mjs', './soundfile.test.mjs'];
 let failed = 0;
 for (const s of suites) {
   const results = await (await import(s)).run();
