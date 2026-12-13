@@ -179,7 +179,7 @@ function App() {
   async function createMessage(e) {
     e?.preventDefault(); clearAlerts(); setCreated(null);
     if (!message.trim()) return setError('Write a message before creating a secure link.');
-    if (!demoMode && !configured) return setError('Firebase is not configured yet. Switch to Local Demo Mode or follow README.md.');
+    if (!demoMode && !configured) return setError('Cloud mode isn't set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
     setBusy(true);
     try {
       const encrypted = await encryptMessage(message.trim());
@@ -585,7 +585,7 @@ function App() {
     if (!receiveId.trim()) return setError('Paste the secure link you received first (step 1).');
     if (!receiverKey.trim()) return setError('The link is incomplete — the part after # is missing. Ask the sender to copy the whole link again.');
     if (!targetCode) return setError('Start listening and ask the sender to play the unlock sound.');
-    if (!demoMode && !configured) return setError('Firebase is not configured yet. Switch to Local Demo Mode or follow README.md.');
+    if (!demoMode && !configured) return setError('Cloud mode isn't set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
     setBusy(true);
     try {
       const encrypted = await callFunction('unlockMessage', {
@@ -712,8 +712,8 @@ function App() {
               <div className="setup">
                 <AlertTriangle size={18} />
                 <div>
-                  <b>Firebase setup required</b>
-                  <p>Copy <code>.env.example</code> to <code>.env.local</code>, add your Firebase web config, enable Anonymous Authentication, create Firestore, then deploy Cloud Functions.</p>
+                  <b>Cloud mode not set up on this site</b>
+                  <p>This build has no Firebase settings. On Vercel: add the six <code>VITE_FIREBASE_*</code> variables and <code>FIREBASE_SERVICE_ACCOUNT</code>, then redeploy. Locally: copy <code>.env.example</code> to <code>.env.local</code>. Until then, use Demo mode (top right).</p>
                 </div>
               </div>
             )
