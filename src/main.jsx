@@ -693,7 +693,7 @@ function App() {
           <div className="workspace-head">
             <div>
               <div className="kicker">SECURE MESSAGE WORKSPACE</div>
-              <h2>{mode === 'send' ? 'Send a locked message' : mode === 'receive' ? 'Open a locked message' : 'Live chat over sound'}</h2>
+              <h2>{mode === 'send' ? 'Send a locked message' : mode === 'receive' ? 'Open a locked message' : 'Pair nearby devices'}</h2>
             </div>
             <div className="tabs">
               <button className={mode === 'send' ? 'active' : ''} onClick={() => { setMode('send'); clearAlerts(); }}>
@@ -710,7 +710,7 @@ function App() {
                 <ScanLine size={15} /> I'm receiving
               </button>
               <button className={mode === 'link' ? 'active' : ''} onClick={() => { setMode('link'); clearAlerts(); }}>
-                <Radio size={15} /> Live Link
+                <Radio size={15} /> Pair nearby
               </button>
             </div>
           </div>

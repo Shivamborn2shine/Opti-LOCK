@@ -145,3 +145,10 @@
 .chat-input textarea{flex:1;min-height:0!important;resize:none}
 .chat-input .primary{width:auto;margin-top:0;padding:0 16px}
 @media (max-width:560px){.choice-grid.two{grid-template-columns:1fr}}
+.link-status.broadcasting,.link-status.scanning,.link-status.direct-setting-up{border-color:#584832;color:var(--amber)}
+.link-status.direct-direct{border-color:#4d7a43;color:var(--lime);background:#13201a}
+.link-status.direct-failed,.link-status.direct-closed{border-color:#3a4a40}
+.file-chip{display:inline-flex;align-items:center;gap:6px;color:inherit;text-decoration:none;font-weight:600}
+.file-chip em{font-style:normal;font-weight:400;font-size:11px;opacity:.7}
+a.file-chip{text-decoration:underline}
+.chat-input .attach{width:auto;margin:0;padding:0 12px}

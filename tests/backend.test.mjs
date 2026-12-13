@@ -1,11 +1,23 @@
 // Backend rules (api/_core.js) against an in-memory stand-in for Firestore.
-import { createMessage, unlockMessage } from '../api/_core.js';
+import { createMessage, unlockMessage, pairPut, pairWait } from '../api/_core.js';
 
 function fakeDb() {
-  const store = new Map();
+  const store = new Map(), subs = new Map(), stats = { reads: 0, writes: 0 };
+  const notify = id => (subs.get(id) || []).forEach(fn => fn());
   return {
-    store,
-    collection: () => ({ doc: id => ({ id, create: async d => { if (store.has(id)) throw new Error('exists'); store.set(id, structuredClone(d)); } }) }),
+    store, stats,
+    collection: () => ({ doc: id => ({
+      id,
+      create: async d => { if (store.has(id)) throw new Error('exists'); store.set(id, structuredClone(d)); },
+      set: async (d, o) => { stats.writes++; store.set(id, o?.merge ? { ...store.get(id), ...structuredClone(d) } : structuredClone(d)); notify(id); },
+      delete: async () => { stats.writes++; store.delete(id); notify(id); },
+      onSnapshot: (cb) => { // realtime listener: billed one read per snapshot delivered
+        const fire = () => { stats.reads++; cb({ exists: store.has(id), data: () => structuredClone(store.get(id)) }); };
+        const list = subs.get(id) || []; list.push(fire); subs.set(id, list);
+        queueMicrotask(fire);
+        return () => subs.set(id, (subs.get(id) || []).filter(f => f !== fire));
+      }
+    }) }),
     runTransaction: async fn => {
       const writes = [];
       const tx = { get: async ref => ({ exists: store.has(ref.id), data: () => structuredClone(store.get(ref.id)) }), update: (ref, d) => writes.push([ref.id, d]) };
@@ -36,5 +48,20 @@ export async function run() {
   t('expired message refused', (await err(unlockMessage(db, 'u', { messageId: e.messageId, challengeCode: e.challengeCode })))?.status === 410);
   t('invalid expiry rejected', (await err(createMessage(db, 'u', { ciphertext: 'a', iv: 'b', expiresInMinutes: 7 })))?.status === 400);
   t('unknown message → 404', (await err(unlockMessage(db, 'u', { messageId: 'f'.repeat(32), challengeCode: 'AAAAAAAA' })))?.status === 404);
+
+  // Pair-nearby relay
+  const pdb = fakeDb(), room = 'ab'.repeat(16);
+  const waiting = pairWait(pdb, 'b', { room, kind: 'answer' }, 2000);           // broadcaster waits first
+  await pairPut(pdb, 'b', { room, kind: 'offer', blob: 'SEALED-OFFER' });
+  const clearId = pdb.store.has(room) || pdb.store.size !== 1;
+  const off = await pairWait(pdb, 'j', { room, kind: 'offer' }, 2000);
+  await pairPut(pdb, 'j', { room, kind: 'answer', blob: 'SEALED-ANSWER' });
+  const ans = await waiting;
+  t('pair: offer and answer relayed', off.blob === 'SEALED-OFFER' && ans.blob === 'SEALED-ANSWER');
+  t('pair: room deleted after answer is picked up', pdb.store.size === 0);
+  t('pair: room id not stored in the clear (hashed doc id)', !clearId);
+  t(`pair: cheap (${pdb.stats.writes} writes, ${pdb.stats.reads} reads)`, pdb.stats.writes <= 3 && pdb.stats.reads <= 6);
+  t('pair: wait times out empty', (await pairWait(fakeDb(), 'x', { room, kind: 'offer' }, 50)).blob === null);
+  t('pair: bad room rejected', (await err(pairPut(pdb, 'x', { room: 'zz', kind: 'offer', blob: 'a' })))?.status === 400);
   return out;
 }

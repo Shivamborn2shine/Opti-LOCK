@@ -48,25 +48,29 @@ Sonic-LOCK lets you send a private message that opens **only when the receiver's
 
 ---
 
-## 4b. Live Link: chat directly over sound
+## 4b. Pair nearby: connect two devices with sound
 
-**Live Link** lets two devices talk to each other **through their speakers and microphones**. After the page has loaded, nothing goes through the internet or a server.
+Use this when the other person is **in the same room**. There is no link, code or account to share: the two devices find each other through their speakers and microphones, then talk directly.
 
-1. Open Sonic-LOCK on both devices and select the **Live Link** tab.
+1. Open Sonic-LOCK on both devices and select the **Pair nearby** tab.
 2. **Pick the sound.** Both devices must choose the same option: **Same room** (silent) or **Noisy room / far apart** (soft beeps).
 3. Put the devices close together (under 1 m) with the volume up.
-4. On **one** device press **Wait for connection**. On the **other** press **Connect**.
-5. The devices exchange a hello and agree on a secret key over sound. This takes about **20 seconds**.
-6. When both show **Connected**, check that **both screens show the same 6-digit safety code**. If the codes differ, someone may be interfering, so disconnect.
-7. Type a message and press **Send**. A one-line message takes about **6–7 seconds**. When the other device confirms it, the message shows **delivered**.
+4. On **one** device press **Broadcast**. It starts calling out with short sound beacons.
+5. On the **other** device press **Find nearby device**. It hears the beacon and pairs on its own. Keys are exchanged over sound; this takes about **20 seconds**.
+6. When both show **Paired**, check that **both screens show the same 6-digit safety code**. If the codes differ, someone may be interfering, so disconnect.
+7. The app then opens the **fast link** by itself (a few seconds):
+   - **Fast link on · same Wi-Fi**: messages and files go straight across your local network.
+   - **Fast link on · peer-to-peer**: different networks; still device-to-device over the internet.
+   - **Sound only**: no direct route (e.g. no internet at all, or a network that blocks peer-to-peer). Text still works over sound, just slowly.
+8. Type a message and press **Send**, or press 📎 to send a file (up to 100 MB, fast link only). It shows **delivered** when the other device confirms.
 
 | Good to know | |
 | :--- | :--- |
-| Speed | About 100 bits per second of sound. Short texts are best (max 600 bytes per message). |
-| One at a time | Sound can only go one way at a time, so wait for "delivered" before sending the next message. |
-| Lost sound | Damaged or missed packets are repaired (Reed–Solomon error correction) or re-sent automatically, up to 6 times. |
+| What the cloud sees | Only while opening the fast link: two short **encrypted** blobs (the connection details), kept for a few seconds and deleted as soon as they are picked up. Per pairing that's about 3 writes and 4 reads — well inside Firebase's free tier. Messages and files never touch the server. |
+| No cloud set up? | In Demo mode (or with no internet) the fast link can only be opened between two tabs of the same browser; otherwise chat continues over sound. |
+| Security | The pairing key is agreed over sound (ECDH P-256), so only a device in the room gets it. It seals the connection details (AES-256-GCM), and the encrypted direct channel (WebRTC DTLS) is locked to those details, so neither the server nor anyone else can step in. The safety code protects the sound step. |
+| Sound-only speed | About 100 bits per second. Short texts only (max 600 bytes), one at a time; damaged packets are repaired or re-sent automatically. |
 | "not confirmed" | The message was sent, but the confirmation never came back. It may still have arrived, so ask the other person. |
-| Security | Messages are end-to-end encrypted (AES-256-GCM) with a key the two devices agree on over sound (ECDH P-256). The safety code protects against a man in the middle. |
 
 ---
 
@@ -97,8 +101,8 @@ The sender picks one of three options in Step 3. The app chooses the right frequ
 | "This message has already been unlocked" | Each message opens once. Ask the sender to lock and send it again. |
 | "This message has expired" | The time limit has passed. Ask the sender for a new message. |
 | On a phone, nothing happens on `http://` | The page must be opened over **https://**. |
-| Live Link never connects | Both devices must pick the same sound. Move closer, turn the volume up, and keep the room quiet. If silent mode fails, try **Noisy room / far apart** on both. |
-| Live Link: "did not answer" | The other device stopped hearing you. Move closer and send again. Disconnect and reconnect if it keeps happening. |
+| Pairing never finishes | Both devices must pick the same sound, and only one presses **Broadcast**. Move closer, turn the volume up, and keep the room quiet. If silent mode fails, try **Noisy room / far apart** on both. |
+| Pair nearby: "did not answer" | The other device stopped hearing you. Move closer and send again. Disconnect and reconnect if it keeps happening. |
 | "Cloud backend is not reachable" | Cloud mode is on but the backend isn't deployed. Use Demo mode or follow section 9. |
 
 ---
@@ -135,9 +139,9 @@ npm run dev
 ```
 Open the printed `http://localhost:5173` address. Demo mode works straight away.
 
-**Automated tests:** `npm test` runs the Morse, Reed–Solomon and backend tests (15 checks). `npm run sim` simulates two Live Link devices in a noisy, echoing room.
+**Automated tests:** `npm test` runs the Morse, Reed–Solomon, backend (including the pairing relay) and sound-file tests. `npm run sim` simulates two devices in a noisy, echoing room; `npm run sim -- '{"pair":true}'` runs the Broadcast / Find nearby pairing.
 
-**Live Link** needs no backend at all. Any HTTPS hosting works, including Vercel.
+**Pair nearby** pairs with no backend at all. The fast link uses `api/pair.js` (same Vercel + Firestore setup as below, nothing extra to configure) only to swap two sealed connection blobs.
 
 **Locked messages across two devices (Cloud mode): 100% free (Vercel Hobby + Firebase Spark).**
 The backend is two small Vercel serverless functions (`api/createMessage.js`, `api/unlockMessage.js`) that store data in Firestore. No Firebase Blaze plan or credit card is needed.

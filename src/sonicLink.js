@@ -8,7 +8,8 @@
  *                     Reed–Solomon over GF(16): header RS(14,8), body RS(15,11) blocks,
  *                     interleaved, scrambled. Each retry uses a different preamble +
  *                     scrambler so a "dead spot" in the room never hits the same tone twice.
- * Layer 3  Handshake  HELLO (pubkey A) → HELLO_ACK (pubkey B) → CONFIRM (encrypted) → ACK
+ * Layer 3  Pairing    BEACON (broadcaster says "I'm here", repeated) → the other device hears it and
+ *                     answers HELLO (pubkey A) → HELLO_ACK (pubkey B) → CONFIRM (encrypted) → ACK
  *                     ECDH P-256 → HKDF-SHA256 → AES-256-GCM session key.
  *                     Both screens show the same 6-digit safety code (detects a man in the middle).
  * Layer 4  Messages   DATA packets, encrypted + authenticated, chunked, each one ACKed
@@ -47,7 +48,7 @@ export const MAX_PAYLOAD = 120;
 export const MAX_MESSAGE_BYTES = 600;
 const CHUNK_BYTES = 96;
 
-export const PKT = { HELLO: 1, HELLO_ACK: 2, CONFIRM: 3, DATA: 4, ACK: 5, BYE: 6 };
+export const PKT = { HELLO: 1, HELLO_ACK: 2, CONFIRM: 3, DATA: 4, ACK: 5, BYE: 6, BEACON: 7 };
 const PKT_NAME = Object.fromEntries(Object.entries(PKT).map(([k, v]) => [v, k]));
 
 // ─── Layer 1/2: modem ──────────────────────────────────────────────────────
@@ -338,6 +339,7 @@ export class SonicLink {
     this.txSeq = 0;
     this.rxSeen = new Set();
     this.lastHelloAck = null;
+    this.pairMaterial = null;
     this.inbox = new Map(); // msgId → { total, parts }
     this.msgCounter = 0;
   }
@@ -416,12 +418,40 @@ export class SonicLink {
     this._setState('listening');
   }
 
-  /** Actively connect to a listening device. */
-  async connect() {
+  /**
+   * Pairing, broadcaster side: repeat a short BEACON every few seconds until a nearby
+   * device answers with HELLO (then the normal key exchange runs).
+   */
+  broadcast(intervalMs = 3000) {
     this._resetSession();
-    this.role = 'initiator';
+    this.role = 'responder';
     this.session = 1 + Math.floor(Math.random() * 254);
     this.txProfile = this.profile;
+    this._setState('broadcasting');
+    const token = (this.beaconToken = {});
+    const loop = async () => {
+      while (this.state === 'broadcasting' && this.beaconToken === token) {
+        await this._send({ type: PKT.BEACON, seq: 0 });
+        // random spacing: leaves the other device room to answer, avoids lock-step with others
+        await new Promise(r => this.clock.setTimeout(r, intervalMs + Math.random() * 1500));
+      }
+    };
+    loop();
+  }
+
+  /** Pairing, joining side: listen for a broadcaster's BEACON, then connect to it automatically. */
+  scan() {
+    this._resetSession();
+    this.role = 'initiator';
+    this._setState('scanning');
+  }
+
+  /** Actively connect to a listening device (or to the broadcaster we heard). */
+  async connect(session = null, band = null) {
+    this._resetSession();
+    this.role = 'initiator';
+    this.session = session || 1 + Math.floor(Math.random() * 254);
+    this.txProfile = band || this.profile;
     this._setState('connecting');
     try {
       this.keys = await subtle().generateKey({ name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
@@ -457,7 +487,22 @@ export class SonicLink {
     return id;
   }
 
+  /**
+   * Secrets for a faster second channel (e.g. WebRTC), derived from the same sound key exchange.
+   * roomId: 32 hex chars both devices compute independently (never sent over sound).
+   * key: AES-GCM key for sealing that channel's setup data.
+   */
+  async pairing() {
+    if (!this.pairMaterial) throw new Error('Not paired');
+    const { hk, salt } = this.pairMaterial;
+    const bits = new Uint8Array(await subtle().deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('opti-lock pair v1') }, hk, 384));
+    const roomId = Array.from(bits.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('');
+    const key = await subtle().importKey('raw', bits.slice(16), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    return { roomId, key, offerer: this.role === 'responder' };
+  }
+
   disconnect() {
+    this.beaconToken = null;
     for (const w of this.waiters) w.resolve(null);
     this.waiters = [];
     this._resetSession();
@@ -477,6 +522,7 @@ export class SonicLink {
     const [A, B] = this.role === 'initiator' ? [this.myPub, peerPub] : [peerPub, this.myPub];
     const salt = new Uint8Array([this.session, ...A, ...B]);
     const hk = await subtle().importKey('raw', secret, 'HKDF', false, ['deriveKey', 'deriveBits']);
+    this.pairMaterial = { hk, salt };
     this.key = await subtle().deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('sonic-link v1 key') },
       hk, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
     const sas = new Uint8Array(await subtle().deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('sonic-link v1 sas') }, hk, 32));
@@ -507,9 +553,20 @@ export class SonicLink {
     if (!pkt) { this._log(`✗ damaged packet (${err})`); return; }
     this._log(`← ${PKT_NAME[pkt.type]}${pkt.type === PKT.DATA || pkt.type === PKT.ACK ? ' #' + pkt.seq : ''} (${band})`);
 
-    // Responder: accept a new HELLO while listening, or a repeated HELLO of our session
+    // Joiner: a broadcaster nearby — connect to it on the band we heard it
+    if (pkt.type === PKT.BEACON) {
+      if (this.state === 'scanning' && this.role === 'initiator') {
+        this.emit({ type: 'found', band });
+        this.connect(pkt.session, band);
+      }
+      return;
+    }
+
+    // Responder: accept a new HELLO while listening/broadcasting, or a repeated HELLO of our session
     if (pkt.type === PKT.HELLO && this.role === 'responder') {
-      if (this.state === 'listening' && pkt.payload.length === 33) {
+      const open = this.state === 'listening' || (this.state === 'broadcasting' && pkt.session === this.session);
+      if (open && pkt.payload.length === 33) {
+        this.beaconToken = null;
         this.state = 'securing'; // claim synchronously so a repeated HELLO can't start a 2nd exchange
         this.session = pkt.session;
         this.txProfile = band;            // answer on the band we were called on

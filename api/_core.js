@@ -60,3 +60,53 @@ export async function unlockMessage(db, uid, data) {
     return { ciphertext: m.ciphertext, iv: m.iv };
   });
 }
+
+// ─── Pair-nearby signalling ────────────────────────────────────────────────
+// After two devices pair over sound they swap one sealed WebRTC "offer" and one "answer"
+// through here, then talk directly. Per pairing: 2 writes + ~2 reads + 1 delete.
+// The server sees only AES-GCM ciphertext; the room ID is derived from the sound key exchange.
+const PAIR_TTL_MS = 5 * 60_000;
+const PAIR_KINDS = new Set(['offer', 'answer']);
+
+function pairArgs(data) {
+  const room = str(data?.room, 'room', 64);
+  if (!/^[0-9a-f]{32}$/.test(room)) throw new ApiError(400, 'Invalid room.');
+  const kind = data?.kind;
+  if (!PAIR_KINDS.has(kind)) throw new ApiError(400, 'Invalid kind.');
+  return { room, kind };
+}
+
+/** Store this side's sealed connection details. */
+export async function pairPut(db, uid, data) {
+  const { room, kind } = pairArgs(data);
+  const blob = str(data?.blob, 'blob', 12000);
+  await db.collection('pairs').doc(hash(room)).set({ [kind]: blob, expiresAt: Date.now() + PAIR_TTL_MS }, { merge: true });
+  return { ok: true };
+}
+
+/**
+ * Wait (up to waitMs) for the other side's details. Uses a realtime listener, so Firestore
+ * bills one read up front and one when the data lands — not one per poll.
+ * Picking up the answer also deletes the room: nothing is left behind.
+ */
+export async function pairWait(db, uid, data, waitMs = 8000) {
+  const { room, kind } = pairArgs(data);
+  const ref = db.collection('pairs').doc(hash(room));
+  const blob = await new Promise((resolve, reject) => {
+    let done = false, unsub = () => {};
+    const finish = (v) => { if (done) return; done = true; clearTimeout(t); unsub(); resolve(v); };
+    const t = setTimeout(() => finish(null), waitMs);
+    unsub = ref.onSnapshot(snap => {
+      const d = snap.exists ? snap.data() : null;
+      if (d?.[kind] && d.expiresAt > Date.now()) finish(d[kind]);
+    }, e => { if (!done) { done = true; clearTimeout(t); reject(e); } });
+  });
+  if (blob && kind === 'answer') await ref.delete().catch(() => {});
+  return { blob };
+}
+
+export async function pair(db, uid, data) {
+  if (data?.action === 'put') return pairPut(db, uid, data);
+  if (data?.action === 'wait') return pairWait(db, uid, data);
+  throw new ApiError(400, 'Invalid action.');
+}

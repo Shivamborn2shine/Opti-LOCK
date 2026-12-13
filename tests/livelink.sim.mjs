@@ -59,12 +59,14 @@ async function run(untilFn, maxSec) {
 }
 
 const t0 = T;
-B.link.listen();
-const conn = A.link.connect();
-await run(() => A.link.state === 'connected' && B.link.state === 'connected' || A.link.state === 'idle', 120);
+// pair:true → B broadcasts beacons, A scans and connects on its own (the "Pair nearby" flow)
+if (opts.pair) { B.link.broadcast(); await run(() => false, 0.7); A.link.scan(); }
+else { B.link.listen(); A.link.connect(); }
+await run(() => A.link.state === 'connected' && B.link.state === 'connected' || (!opts.pair && A.link.state === 'idle'), 120);
 const handshakeS = (T - t0) / SR;
-const ok = A.link.state === 'connected' && B.link.state === 'connected' && A.link.safetyCode === B.link.safetyCode;
-const result = { profile, gain, noise, loss, handshake: ok ? `${handshakeS.toFixed(1)}s SAS ${A.link.safetyCode}` : 'FAILED ' + A.link.state + '/' + B.link.state };
+let ok = A.link.state === 'connected' && B.link.state === 'connected' && A.link.safetyCode === B.link.safetyCode;
+if (ok) { const [pa, pb] = [await A.link.pairing(), await B.link.pairing()]; ok = pa.roomId === pb.roomId && pa.offerer !== pb.offerer; }
+const result = { mode: opts.pair ? 'pair' : 'connect', profile, gain, noise, loss, handshake: ok ? `${handshakeS.toFixed(1)}s SAS ${A.link.safetyCode}` : 'FAILED ' + A.link.state + '/' + B.link.state };
 if (ok) {
   const m1 = 'Hi B — meet at gate 4 at 6:30 🚪';
   const long = 'Long message test: ' + 'The quick brown fox jumps over the lazy dog. '.repeat(4);
