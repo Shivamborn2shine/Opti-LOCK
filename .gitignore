@@ -1,0 +1,19 @@
+# Dependencies & build output
+node_modules/
+functions/node_modules/
+dist/
+
+# Secrets / local Firebase config (use .env.example and .firebaserc.example)
+.env
+.env.local
+.env.*.local
+.firebaserc
+*.log
+.firebase/
+
+# Python
+__pycache__/
+*.pyc
+
+# Generated audio keys
+*.wav
