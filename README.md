@@ -1,6 +1,6 @@
 # Sonic-LOCK & Sonic-KEY — Two-Channel Acoustic Key Delivery & Proximity Prototype
 
-> 📡 **New: Pair nearby** — pair two devices by sound (Broadcast / Find nearby) or with a cloud code, then stream messages and files **over sound only**: 16-FSK with 1 carrier (far, robust) or 3 carriers (near, ≈3× faster) in the inaudible 17.5–20 kHz band, chosen automatically; Reed–Solomon, burst ACKs, AES-256-GCM (`src/sonicLink.js`, `src/pairCode.js`). Optional WebRTC fast link (`src/directLink.js`, relay `api/pair.js`).
+> 📡 **New: Pair nearby** — pair two devices by sound (Broadcast / Find nearby) or with a cloud code, then stream messages and files **over sound only**: 16-FSK with 1 carrier (far, robust) or 3 carriers in the inaudible 17.5–20 kHz band, or 4 carriers at 1–6 kHz for long range (≈185 bit/s), chosen automatically; live decoder view (`src/SignalScope.jsx`); Reed–Solomon, burst ACKs, AES-256-GCM (`src/sonicLink.js`, `src/pairCode.js`). Optional WebRTC fast link (`src/directLink.js`, relay `api/pair.js`).
 >
 > 📘 **New here? Read the [User Handbook](HANDBOOK.md)** — how to send and unlock a message, which sound mode to use, and troubleshooting.
 

@@ -4,7 +4,9 @@
  * Layer 1  Modem      16-tone FSK per carrier, 40 ms symbols (4 bits per carrier per symbol).
  *                     far    : 1 carrier, 17.8–20.05 kHz, 150 Hz spacing  →  100 bit/s, longest range
  *                     near   : 3 carriers in 17.5–20 kHz, 50 Hz spacing   →  300 bit/s, inaudible
- *                     audible: 1 carrier, 0.6–2.85 kHz (noisy rooms)
+ *                     long   : 1 carrier 0.6–2.85 kHz (robust) or 4 carriers 1–5.9 kHz, 75 Hz spacing
+ *                              (≈ 400 bit/s raw) — where phone speakers/mics are strongest and air
+ *                              absorption is lowest, so it carries farthest
  *                     The sender picks near/far per burst from how well the last bursts got through.
  * Layer 2  Packets    preamble · header [type session seq len] · body [payload CRC-16]
  *                     Reed–Solomon over GF(16): header RS(14,8), body RS(15,11) blocks,
@@ -27,9 +29,10 @@ export const LINK_SAMPLE_RATE = 48000;
 export const LINK_PROFILES = {
   ultrasonic: { key: 'ultrasonic', label: 'Silent · far', bases: [17800], step: 150 },
   ultrafast: { key: 'ultrafast', label: 'Silent · near (3× faster)', bases: [17500, 18350, 19200], step: 50 },
-  audible: { key: 'audible', label: 'Audible', bases: [600], step: 150 }
+  audible: { key: 'audible', label: 'Long range · robust', bases: [600], step: 150 },
+  audiblefast: { key: 'audiblefast', label: 'Long range · fast', bases: [1000, 2250, 3500, 4750], step: 75 }
 };
-const FAST_OF = { ultrasonic: 'ultrafast' };
+const FAST_OF = { ultrasonic: 'ultrafast', audible: 'audiblefast' };
 const NT = 16;
 const SYM_SAMPLES = 1920;        // 40 ms
 const HOP = 240;                 // 5 ms
@@ -142,21 +145,23 @@ export function modulate(frames, profileKey = 'ultrasonic', amplitude = 0.6) {
 }
 
 /** RS decode using tone confidence: plain first, then mark the shakiest tones as erasures. */
-function softDecode(cw, conf, nsym) {
+function softDecode(cw, conf, nsym, stats) {
+  const fixed = (d) => { if (stats) for (let i = 0; i < d.length; i++) if (d[i] !== cw[i]) stats.fixed++; return d; };
   const plain = rsDecode(cw, nsym);
-  if (plain) return plain;
+  if (plain) return fixed(plain);
   const order = conf.map((c, i) => [c, i]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
   for (let e = 1; e <= nsym; e++) {
     const d = rsDecode(cw, nsym, order.slice(0, e));
-    if (d) return d;
+    if (d) return fixed(d);
   }
   return null;
 }
 
 /** Streaming demodulator for one profile (one or more carriers). */
 class BandReceiver {
-  constructor(profile, onPacket) {
+  constructor(profile, onPacket, trace = null) {
     this.p = profile;
+    this.trace = trace;          // optional: live decoder events for the visualiser
     this.C = profile.bases.length;
     this.onPacket = onPacket;
     this.freqs = profile.bases.flatMap(b => Array.from({ length: NT }, (_, k) => b + k * profile.step));
@@ -234,7 +239,8 @@ class BandReceiver {
       const good = this.cand.scores.filter(x => x.score >= best - 0.06);
       const pick = good[Math.floor(good.length / 2)];
       this.cand = null;
-      this.frame = { s: pick.s, variant: pick.variant, syms: [], conf: [], need: HDR_SYMS };
+      this.frame = { s: pick.s, variant: pick.variant, syms: [], conf: [], need: HDR_SYMS, stats: { fixed: 0 } };
+      this.trace?.({ t: 'sync', band: this.p.key, variant: pick.variant, score: pick.score });
       this._readFrame(h);
     }
   }
@@ -267,13 +273,16 @@ class BandReceiver {
       const si = Math.floor(f.syms.length / this.C);
       const centre = f.s + (PRE_LEN + si) * SYM_HOPS;
       if (h < centre + 1) return;            // not received yet
-      for (const t of this._symbolAt(si)) { f.syms.push(t.best); f.conf.push(t.conf); }
+      const tones = this._symbolAt(si);
+      for (const t of tones) { f.syms.push(t.best); f.conf.push(t.conf); }
+      this.trace?.({ t: 'sym', band: this.p.key, i: si, tones: tones.map(t => t.best), conf: tones.map(t => t.conf), part: f.header ? 'body' : 'hdr', of: Math.ceil(f.need / this.C) });
       if (!f.header && f.syms.length >= HDR_SYMS) {
-        const hdr = softDecode(f.syms.slice(0, HDR_SYMS), f.conf.slice(0, HDR_SYMS), HDR_NSYM);
-        if (!hdr) { this.frame = null; this.onPacket(null, this.p.key, 'header'); return; }
+        const hdr = softDecode(f.syms.slice(0, HDR_SYMS), f.conf.slice(0, HDR_SYMS), HDR_NSYM, f.stats);
+        if (!hdr) { this.frame = null; this.trace?.({ t: 'pkt', band: this.p.key, ok: false, err: 'header' }); this.onPacket(null, this.p.key, 'header'); return; }
         f.prn = scrambler(f.variant);
         const header = toBytes(hdr.map(n => n ^ f.prn()));
-        if (header[3] > MAX_PAYLOAD || !PKT_NAME[header[0]]) { this.frame = null; return; }
+        if (header[3] > MAX_PAYLOAD || !PKT_NAME[header[0]]) { this.frame = null; this.trace?.({ t: 'pkt', band: this.p.key, ok: false, err: 'noise' }); return; }
+        this.trace?.({ t: 'hdr', band: this.p.key, type: PKT_NAME[header[0]], seq: header[2], len: header[3] });
         f.header = header;
         f.blocks = bodyBlocks(header[3]);
         f.need = HDR_SYMS + f.blocks * (BLK_DATA + BLK_NSYM);
@@ -288,21 +297,22 @@ class BandReceiver {
         const i = HDR_SYMS + col * f.blocks + b;
         cw.push(f.syms[i]); cf.push(f.conf[i]);
       }
-      const d = softDecode(cw, cf, BLK_NSYM);
-      if (!d) { this.onPacket(null, this.p.key, 'body'); return; }
+      const d = softDecode(cw, cf, BLK_NSYM, f.stats);
+      if (!d) { this.trace?.({ t: 'pkt', band: this.p.key, ok: false, err: 'body', fixed: f.stats.fixed }); this.onPacket(null, this.p.key, 'body'); return; }
       body.push(...d);
     }
     const [type, session, seq, len] = f.header;
     const bytes = toBytes(body.slice(0, 2 * (len + 2)).map(n => n ^ f.prn()));
     const payload = bytes.slice(0, len);
-    if (crc16([...f.header, ...payload]) !== ((bytes[len] << 8) | bytes[len + 1])) { this.onPacket(null, this.p.key, 'crc'); return; }
+    if (crc16([...f.header, ...payload]) !== ((bytes[len] << 8) | bytes[len + 1])) { this.trace?.({ t: 'pkt', band: this.p.key, ok: false, err: 'crc', fixed: f.stats.fixed }); this.onPacket(null, this.p.key, 'crc'); return; }
+    this.trace?.({ t: 'pkt', band: this.p.key, ok: true, type: PKT_NAME[type], seq, len, fixed: f.stats.fixed, bytes: payload.slice(0, 24) });
     this.onPacket({ type, session, seq, variant: f.variant, payload: Uint8Array.from(payload) }, this.p.key);
   }
 }
 
 export class LinkDemodulator {
-  constructor(onPacket, profileKeys = Object.keys(LINK_PROFILES)) {
-    this.bands = profileKeys.map(k => new BandReceiver(LINK_PROFILES[k], onPacket));
+  constructor(onPacket, profileKeys = Object.keys(LINK_PROFILES), trace = null) {
+    this.bands = profileKeys.map(k => new BandReceiver(LINK_PROFILES[k], onPacket, trace));
     this.pending = new Float32Array(0);
   }
   get busy() { return this.bands.some(b => b.busy); }
@@ -383,14 +393,15 @@ const realClock = {
  * Feed microphone audio (48 kHz mono) with link.feed(samples).
  */
 export class SonicLink {
-  constructor({ transmit, onEvent = () => {}, profile = 'ultrasonic', clock = realClock, retries = 6, adaptive = true }) {
+  constructor({ transmit, onEvent = () => {}, onTrace = null, profile = 'ultrasonic', clock = realClock, retries = 6, adaptive = true }) {
+    this.trace = onTrace;
     this.transmitFn = transmit;
     this.emit = onEvent;
     this.profile = profile;
     this.clock = clock;
     this.retries = retries;
     this.adaptive = adaptive;
-    this.demod = new LinkDemodulator((pkt, band, err) => this._onPacket(pkt, band, err));
+    this.demod = new LinkDemodulator((pkt, band, err) => this._onPacket(pkt, band, err), Object.keys(LINK_PROFILES), onTrace);
     this.txChain = Promise.resolve();
     this.muted = false;
     this.waiters = [];
@@ -445,6 +456,7 @@ export class SonicLink {
       const prof = profileKey || this.txProfile || this.profile;
       const pcm = modulate(packetToFrames({ session: this.session, ...pkt }, variant % 4, carriersOf(prof)), prof);
       this.muted = true;
+      this.trace?.({ t: 'tx', band: prof, type: PKT_NAME[pkt.type], seq: pkt.seq, ms: pcm.length / LINK_SAMPLE_RATE * 1000 });
       const numbered = isData(pkt.type) || pkt.type === PKT.ACK;
       this._log(`→ ${PKT_NAME[pkt.type]}${numbered ? ' #' + pkt.seq : ''} ${prof === 'ultrafast' ? '⚡' : ''}(${(pcm.length / LINK_SAMPLE_RATE).toFixed(1)} s)`);
       try { await this.transmitFn(pcm); } finally {
@@ -739,6 +751,7 @@ export class SonicLink {
     this.inbox.delete(id);
     const all = new Uint8Array(m.parts.reduce((s, p) => s + p.length, 0));
     let o = 0; for (const p of m.parts) { all.set(p, o); o += p.length; }
+    this.trace?.({ t: 'done', kind, size: all.length });
     if (kind === 0) { this.emit({ type: 'message', text: dec.decode(all) }); return; }
     const cut = all.indexOf(0);
     let meta = {};
@@ -815,6 +828,7 @@ export class SonicLink {
     if (isData(pkt.type)) {
       const full = unwrap(pkt.seq, this.rxNext);
       const plain = await this._decrypt(full, PKT.DATA, pkt.payload);
+      this.trace?.({ t: 'dec', ok: !!plain, part: plain ? ((plain[2] << 8) | plain[3]) + 1 : 0, total: plain ? (plain[4] << 8) | plain[5] : 0, kind: plain?.[1] });
       if (!plain) { this._log('✗ packet failed authentication — ignored'); return; }
       if (full >= this.rxNext && !this.rxGot.has(full)) {
         this.rxGot.add(full);

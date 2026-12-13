@@ -6,6 +6,7 @@ import {
 import { SonicLink, MAX_MESSAGE_BYTES, MAX_SOUND_FILE_BYTES, LINK_SAMPLE_RATE } from './sonicLink';
 import { DirectLink, MAX_FILE_BYTES } from './directLink';
 import { newPairCode, normalizePairCode, hostWithCode, joinWithCode } from './pairCode';
+import SignalScope, { createTraceBus } from './SignalScope';
 
 const STATE_TEXT = {
   idle: { title: 'Not paired', sub: 'Choose how to pair, then start.' },
@@ -26,7 +27,7 @@ const DIRECT_TEXT = {
   closed: ['Fast link closed', 'Everything goes over sound now.']
 };
 
-const SOUND_BPS = { near: 140, far: 50 };      // measured effective rates (room simulation)
+const SOUND_BPS = { ultrasonic: { near: 140, far: 50 }, audible: { near: 185, far: 50 } }; // measured in the room simulation
 const fmtSize = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 const fmtTime = (s) => s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
 
@@ -47,6 +48,8 @@ export default function LiveLink() {
   const [xfer, setXfer] = useState(null);             // { dir, done, total }
   const [near, setNear] = useState(true);             // sound speed: near (fast) vs far (robust)
   const linkRef = useRef(null);
+  const busRef = useRef(createTraceBus());
+  const [analyser, setAnalyser] = useState(null);
   const directRef = useRef(null);
   const channelRef = useRef(channel);
   const abortRef = useRef(null);
@@ -72,6 +75,10 @@ export default function LiveLink() {
     proc.onaudioprocess = e => linkRef.current?.feed(new Float32Array(e.inputBuffer.getChannelData(0)));
     const mute = ctx.createGain(); mute.gain.value = 0;  // keep the processor running without echoing the mic
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    const an = ctx.createAnalyser();             // feeds the live decoder view
+    an.fftSize = 8192; an.smoothingTimeConstant = 0; an.minDecibels = -115; an.maxDecibels = -35;
+    src.connect(an);
+    setAnalyser(an);
     audioRef.current = { ctx, stream, proc };
     return audioRef.current;
   }
@@ -83,6 +90,7 @@ export default function LiveLink() {
     a.stream.getTracks().forEach(t => t.stop());
     a.ctx.close().catch(() => {});
     audioRef.current = null;
+    setAnalyser(null);
   }
 
   function play(pcm) {
@@ -107,6 +115,7 @@ export default function LiveLink() {
     const link = new SonicLink({
       profile: band,
       transmit: pcm => play(pcm),
+      onTrace: ev => busRef.current.emit(ev),
       onEvent: ev => {
         if (ev.type === 'state') {
           setState(ev.state); setSafety(ev.safetyCode);
@@ -261,10 +270,11 @@ export default function LiveLink() {
   const busy = ['listening', 'broadcasting', 'scanning', 'connecting', 'securing', 'hosting', 'joining'].includes(state);
   const st = STATE_TEXT[state] || STATE_TEXT.idle;
   const dt = direct && DIRECT_TEXT[direct.state];
-  const soundRate = band === 'ultrasonic' && near ? SOUND_BPS.near : SOUND_BPS.far;
+  const soundRate = SOUND_BPS[band][near ? 'near' : 'far'];
   const idle = state === 'idle';
 
   return (
+    <>
     <div className="columns">
       <section className="panel">
         <div className="panel-heading">
@@ -278,7 +288,7 @@ export default function LiveLink() {
         <div className="guide-step">
           <div className="guide-title"><span className="step-num">1</span> Choose the sound (both devices the same)</div>
           <div className="choice-grid two">
-            {[['ultrasonic', Users, 'Silent', 'Inaudible 17.5–20 kHz · up to a few metres'], ['audible', PhoneCall, 'Audible', 'Soft beeps · farther, noisy rooms']].map(([k, Icon, t, s]) => (
+            {[['ultrasonic', Users, 'Silent', 'Inaudible 17.5–20 kHz · same room'], ['audible', PhoneCall, 'Long range', '1–6 kHz tones · fastest, carries farthest']].map(([k, Icon, t, s]) => (
               <button key={k} type="button" className={`choice ${band === k ? 'active' : ''}`} disabled={!idle} onClick={() => setBand(k)}>
                 <Icon size={18} /><b>{t}</b><small>{s}</small>
               </button>
@@ -351,8 +361,8 @@ export default function LiveLink() {
           <div className="link-status connected">
             <Volume2 size={18} />
             <div>
-              <b>Sound channel · {band === 'audible' ? 'audible' : near ? 'silent, near mode ⚡' : 'silent, far mode'}</b>
-              <small>About {Math.round(soundRate / 8)} bytes/s. {band === 'ultrasonic' ? 'Switches between near (3 tones at once) and far (1 strong tone) by itself.' : ''}</small>
+              <b>Sound channel · {band === 'audible' ? 'long range' : 'silent'}, {near ? 'fast mode ⚡' : 'robust mode'}</b>
+              <small>About {Math.round(soundRate / 8)} bytes/s. Switches between fast ({band === 'audible' ? 4 : 3} tones at once) and robust (1 strong tone) by itself.</small>
             </div>
           </div>
         )}
@@ -429,11 +439,13 @@ export default function LiveLink() {
         </p>
       </section>
     </div>
+    <SignalScope bus={busRef.current} analyser={analyser} band={band} />
+    </>
   );
 }
 
 function friendlyError(msg = '') {
-  if (/No answer/i.test(msg)) return 'The other device stopped answering. Move closer, turn the volume up, or switch both devices to "Audible", then try again.';
+  if (/No answer/i.test(msg)) return 'The other device stopped answering. Move closer, turn the volume up, or switch both devices to "Long range", then try again.';
   if (/Failed to fetch|not reachable/i.test(msg)) return 'Pairing with a code needs internet. Use "With sound" instead.';
   return msg;
 }

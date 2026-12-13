@@ -54,8 +54,8 @@ Use this when the other person is **near you**. After pairing, messages and file
 
 1. Open Sonic-LOCK on both devices and select the **Pair nearby** tab.
 2. **Choose the sound** (both devices the same):
-   - **Silent** — inaudible 17.5–20 kHz. Best for being unnoticed; works up to a few metres.
-   - **Audible** — soft beeps at 0.6–2.9 kHz. Reaches farther and copes with noisy rooms.
+   - **Silent** — inaudible 17.5–20 kHz. Best for being unnoticed; same room (roughly 1–5 m).
+   - **Long range** — tones at 1–6 kHz, where phone speakers and microphones are strongest and air absorbs almost nothing. The **fastest and farthest** option; it sounds like a soft chirpy modem.
 3. **Choose how to pair:**
    - **With sound** (no internet, ~20 s): on one device press **Broadcast**, on the other **Find nearby device**. Keep them close while pairing.
    - **With a code** (cloud, ~3 s): on one device press **Create code**, type the 8-character code on the other and press **Join**. The code works once, for 5 minutes.
@@ -63,14 +63,20 @@ Use this when the other person is **near you**. After pairing, messages and file
 4. When both show **Paired**, check that **both screens show the same 6-digit safety code**. If they differ, disconnect.
 5. Type messages (any length) or press 📎 to send a file. You can send several in a row; they queue up. Each shows **delivered** when the other device confirms it.
 
+**Live decoder (bottom of the page).** Shows sound turning into data as it happens:
+- **Waterfall** — what the microphone hears (time → right, pitch ↑). Tones show as bright dashes; a green line marks "packet found", an amber line "we are transmitting". The marks on the right edge show where each tone band sits.
+- **Pipeline** — Sound → Preamble (lock-on, with % match) → Header (packet type, number, size) → Body → Repair (nibbles fixed by Reed–Solomon) → CRC → Decrypt → Message. A red step shows where a damaged packet was dropped (it is re-sent automatically).
+- **Symbol tape** — every 40 ms column is one symbol: the tone heard on each carrier becomes one hex digit (4 bits). Amber = header, green = body; brighter = more certain.
+- **Packet list** — each decoded packet with its raw (still encrypted) bytes.
+
 **How the sound channel works**
 
 | | |
 | :--- | :--- |
-| Two speeds, switched automatically | **Near** (silent band only): 3 tones at once, ≈ 140 bit/s (≈ 17 bytes/s) — a one-line message in about 3 s. **Far**: 1 strong tone, ≈ 50 bit/s, works at lower signal. The sender drops to far when packets get lost and tries near again later. |
+| Two speeds, switched automatically | **Fast**: several tones at once — Long range 4 tones ≈ 185 bit/s (a one-line message in ≈ 2.3 s), Silent 3 tones ≈ 140 bit/s. **Robust**: 1 strong tone, ≈ 50 bit/s, keeps working when the signal is weak. The sender drops to robust when packets get lost and tries fast again later (waiting longer each time it fails). |
 | Unlimited stream | No message-count or session limit. Data goes in bursts of 4 packets; the receiver confirms each burst once and only missing pieces are re-sent. Files up to 512 KB over sound (≈ 1 KB per minute — fine for notes, keys, small images). |
 | Error repair | Reed–Solomon error correction inside every packet, CRC check, automatic re-send. |
-| What limits speed and range | Physics: phones only have about 2.5 kHz of usable inaudible band, and high frequencies fade quickly in air. Silent mode is for the same room; Audible reaches farther. Volume up and a clear line between the devices help most. |
+| What limits speed and range | Physics. Air absorbs 18 kHz roughly 50× more than 2 kHz, and phone speakers are 10–20 dB weaker up there, so Silent is for the same room while Long range carries across a room or hall. Volume up and a clear line between the devices help most. |
 | What the cloud sees | Only for **code** pairing or the optional fast link: two short **encrypted** blobs, deleted as soon as they are picked up (≈ 3 writes, a few reads). Messages sent over sound never touch any server. |
 | Security | ECDH P-256 key agreement (over sound, or via the code), AES-256-GCM on every packet and every acknowledgement, safety code against a man in the middle. The pairing code is stretched with PBKDF2 and only locates the meeting point — the actual key is never sent anywhere. |
 
