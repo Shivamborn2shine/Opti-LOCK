@@ -1,6 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInAnonymously } from 'firebase/auth';
-import { getFunctions, httpsCallable } from 'firebase/functions';
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -13,12 +12,11 @@ const config = {
 
 export const configured = Object.values(config).every(v => typeof v === 'string' && v && !v.startsWith('your_'));
 
-let auth, functions;
+let auth;
 if (configured) {
   try {
     const app = initializeApp(config);
     auth = getAuth(app);
-    functions = getFunctions(app);
   } catch (e) {
     console.warn('Firebase initialization warning:', e);
   }
@@ -74,7 +72,7 @@ export async function localUnlockMessage(data) {
   if (m.expiresAt <= Date.now()) throw new Error('This message has expired.');
   if (m.consumedAt) throw new Error('This message has already been unlocked.');
   const inputHash = await sha256Hex(code);
-  if (inputHash !== m.challengeHash) throw new Error('Optical challenge did not match.');
+  if (inputHash !== m.challengeHash) throw new Error('Unlock sound did not match.');
   m.consumedAt = Date.now();
   m.status = 'unlocked';
   localStorage.setItem(LOCAL_STORAGE_PREFIX + messageId, JSON.stringify(m));
@@ -92,17 +90,24 @@ export async function callFunction(name, data, forceDemo = false) {
     return await localUnlockMessage(data);
   }
 
+  // Cloud mode: free Vercel serverless functions (/api/*) backed by Firestore.
+  // Never fall back to this-browser storage here, or the receiver could never open it.
+  await ensureAuth();
+  const token = await auth.currentUser.getIdToken();
+  let res;
   try {
-    await ensureAuth();
-    return (await httpsCallable(functions, name)(data)).data;
-  } catch (err) {
-    // Never fall back to this-browser storage in Cloud mode: on a hosted site that would
-    // "work" for the sender but the receiver on another device could never open it.
-    const unreachable = err?.code === 'functions/not-found' || err?.code === 'functions/internal' ||
-      err?.code === 'functions/unavailable' || /not-found|internal|Failed to fetch/i.test(err?.message || '');
-    if (unreachable) {
-      throw new Error('Cloud backend is not reachable (Cloud Functions not deployed or blocked). Switch to Demo mode, or deploy the backend — see HANDBOOK.md section 9.');
-    }
-    throw err;
+    res = await fetch(`/api/${name}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(data)
+    });
+  } catch {
+    throw new Error('Cloud backend is not reachable. Check your internet connection, or switch to Demo mode.');
   }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 404 && !body.error) throw new Error('Cloud backend not found. It runs only on the deployed Vercel site — use Demo mode locally.');
+    throw new Error(body.error || `Cloud error (${res.status}).`);
+  }
+  return body;
 }

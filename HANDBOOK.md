@@ -118,7 +118,7 @@ The switch is at the top right of the page.
 
 | | Demo mode (default) | Cloud mode |
 | :--- | :--- | :--- |
-| Where messages are stored | Only in **this browser** | Firebase (encrypted text only) |
+| Where messages are stored | Only in **this browser** | Firestore via the Vercel backend (encrypted text only) |
 | Sender and receiver | Must use the **same browser** | Any two devices |
 | Setup needed | None | Firebase project (see below) |
 
@@ -137,21 +137,23 @@ Open the printed `http://localhost:5173` address. Demo mode works straight away.
 
 **Live Link** needs no backend at all. Any HTTPS hosting works, including Vercel.
 
-**Locked messages across two devices (Cloud mode), with the website on Vercel:**
-1. **Vercel → Project → Settings → Environment Variables:** add the six `VITE_FIREBASE_*` values from `.env.local` (API key, auth domain, project ID, storage bucket, messaging sender ID, app ID). Vite reads them at **build time**, so **redeploy** after adding them.
-2. **Firebase console → Authentication → Sign-in method:** enable **Anonymous**. Under **Settings → Authorized domains**, add your Vercel domain (e.g. `your-app.vercel.app`).
-3. **Firebase console → Firestore Database:** create the database. Then deploy the security rules and the two Cloud Functions (needs the Firebase **Blaze** pay-as-you-go plan; normal use stays within the free allowance):
-   ```bash
-   npm install -g firebase-tools
-   firebase login
-   cd functions && npm install && cd ..
-   npm run deploy
-   ```
+**Locked messages across two devices (Cloud mode): 100% free (Vercel Hobby + Firebase Spark).**
+The backend is two small Vercel serverless functions (`api/createMessage.js`, `api/unlockMessage.js`) that store data in Firestore. No Firebase Blaze plan or credit card is needed.
+
+1. **Firebase console** (free Spark plan):
+   - **Authentication → Sign-in method:** enable **Anonymous**.
+   - **Authentication → Settings → Authorized domains:** add your Vercel domain (e.g. `your-app.vercel.app`).
+   - **Firestore Database → Create database:** choose **production mode**. Its default rules already block direct browser access, and only the server can read or write.
+   - **Project settings → Service accounts → Generate new private key.** This downloads a `.json` file. **Keep it secret, and never commit it** (`.gitignore` already blocks it).
+2. **Vercel → Project → Settings → Environment Variables:**
+   - `FIREBASE_SERVICE_ACCOUNT` = the **entire contents** of that `.json` file.
+   - The six `VITE_FIREBASE_*` values from `.env.local`.
+3. **Redeploy** on Vercel (Deployments → ⋯ → Redeploy). Vite only reads the variables during a build.
 4. Open the Vercel URL on both devices and switch the top-right toggle to **Cloud mode**.
 
-*Prefer the Firebase-only route?* `npm run deploy:web` publishes the site to Firebase Hosting instead of Vercel.
+Server-side protections: only a hash of the unlock code is stored; a message opens once and the encrypted text is then wiped from the server; it self-destructs after **5 wrong unlock codes**; and it expires at the time the sender chose.
 
-**Testing without speakers:** on the receiver side, open **Advanced & testing**, then press **Run loopback self-test**.
+> The `/api` backend only runs on Vercel. When you run `npm run dev` locally, use Demo mode.
 
 ---
 

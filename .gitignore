@@ -17,3 +17,8 @@ __pycache__/
 
 # Generated audio keys
 *.wav
+
+# Firebase service-account keys (secret!)
+*firebase-adminsdk*.json
+*service-account*.json
+.vercel/
