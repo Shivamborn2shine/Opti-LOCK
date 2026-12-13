@@ -12,16 +12,17 @@ grep -q '"private_key"' "$KEY" || { echo "✗ $KEY doesn't look like a Firebase 
 VC="npx --yes vercel@latest"
 [ -d .vercel ] || { echo "→ Linking this folder to your Vercel project (choose opti-lock)…"; $VC link; }
 
-set_var() {  # name, value-from-stdin
-  $VC env rm "$1" production --yes >/dev/null 2>&1 || true
-  $VC env add "$1" production >/dev/null && echo "✓ $1"
+set_var() {  # name, type (config|secret), value-from-stdin
+  # Vercel CLI 69+: VITE_* values are public by design (they ship in the website), so "config";
+  # the server key must be "secret". --force overwrites an existing value.
+  $VC env add "$1" --environment production --type "$2" --force >/dev/null && echo "✓ $1 ($2)"
 }
 
 while IFS='=' read -r name value; do
   [[ "$name" =~ ^VITE_FIREBASE_[A-Z_]+$ ]] || continue
   value="${value%\"}"; value="${value#\"}"; value="${value%$'\r'}"
-  printf '%s' "$value" | set_var "$name"
+  printf '%s' "$value" | set_var "$name" config
 done < .env.local
 
-tr -d '\n' < "$KEY" | set_var FIREBASE_SERVICE_ACCOUNT
+tr -d '\n' < "$KEY" | set_var FIREBASE_SERVICE_ACCOUNT secret
 echo "Done. Now redeploy (or tell Claude to trigger the redeploy)."
