@@ -4,7 +4,7 @@ import {
   ShieldCheck, LockKeyhole, ScanLine, Send, ArrowRight, Copy, Check, Clock3,
   KeyRound, Mic, AlertTriangle, CircleCheck, X, Eye, RefreshCw, MessageSquareLock,
   Shield, Radio, Sparkles, Waves, Play, Square, Repeat, ExternalLink, Activity, EarOff,
-  Download, Upload, Volume2
+  Download, Upload, Volume2, Users, PhoneCall, FileAudio
 } from 'lucide-react';
 import { configured, callFunction } from './firebase';
 import { encryptMessage, decryptMessage } from './crypto';
@@ -18,6 +18,16 @@ import {
   generateMorseWavBlob, decodeMorseWavFile, simulateMorseLoopback
 } from './morseEngine';
 import './styles.css';
+
+// How the sender delivers the unlock sound. Chooses the frequency automatically.
+const DELIVERY_OPTIONS = [
+  { key: 'nearby', icon: Users, title: 'Next to me', sub: 'Silent sound', profile: 'ultrasonic',
+    tip: 'Hold both devices close (under 1 m) in a quiet place. Nobody hears anything. If it does not unlock in ~30 s, choose "On a call" to use the audible sound instead.' },
+  { key: 'call', icon: PhoneCall, title: 'On a call', sub: 'Soft beeps', profile: 'audible',
+    tip: 'Phone and video calls cut out silent frequencies, so soft beeps are used. Turn off noise cancellation in your call app if you can, and put the call on speaker.' },
+  { key: 'recording', icon: FileAudio, title: 'Send a recording', sub: 'Voice note', profile: 'audible',
+    tip: 'Record a voice note (WhatsApp, Telegram…) while the sound plays and send it. The receiver plays it near their mic or uploads it.' }
+];
 
 function App() {
   const [mode, setMode] = useState(new URLSearchParams(location.search).get('mode') === 'receive' ? 'receive' : 'send');
@@ -39,6 +49,12 @@ function App() {
   const [txVolume, setTxVolume] = useState(75); // Transmitter volume %
   const [loopbackRunning, setLoopbackRunning] = useState(false);
   const [modulation, setModulation] = useState('morse'); // 'morse' (ultrasonic OOK Morse) | 'bfsk'
+  const [delivery, setDelivery] = useState('nearby'); // 'nearby' | 'call' | 'recording'
+  const [showCode, setShowCode] = useState(false);
+  function chooseDelivery(key) {
+    setDelivery(key);
+    setFreqProfile(DELIVERY_OPTIONS.find(o => o.key === key)?.profile || 'ultrasonic');
+  }
   const isMorse = modulation === 'morse';
   const bandLabel = (key) => isMorse
     ? (MORSE_PROFILES[key]?.shortLabel || 'Morse')
@@ -172,9 +188,7 @@ function App() {
       const link = `${location.origin}${location.pathname}?mode=receive&id=${result.messageId}#${encrypted.keyFragment}`;
       setCreated({ ...result, ...encrypted, link });
       setMessage('');
-      setNotice(demoMode
-        ? 'Message encrypted locally and stored in local vault (Demo Mode). Share the receiver link or test in the Receiver tab!'
-        : 'Message encrypted locally and stored as ciphertext. Share the complete receiver link, then play the ultrasonic challenge.');
+      setNotice('Message locked. Now do steps 2 and 3 on the right.');
     } catch (e) {
       setError(e.message || 'Could not create secure message.');
     } finally {
@@ -254,7 +268,7 @@ function App() {
       a.download = `sonic_key_${created.challengeCode}_${modulation}_${freqProfile}.wav`;
       a.click();
       URL.revokeObjectURL(url);
-      setNotice(`Downloaded key.wav (${bandLabel(freqProfile)}). Deliver this out-of-band to receiver.`);
+      setNotice('Sound file downloaded. Send it to the receiver separately from the link (e.g. a different app).');
     } catch (e) {
       setError(e.message);
     }
@@ -263,7 +277,7 @@ function App() {
   async function handleOfflineWav(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    setOfflineStatus('Decoding WAV audio frames...');
+    setOfflineStatus('Checking the recording…');
     clearAlerts();
     try {
       let res = isMorse ? await decodeMorseWavFile(file) : await decodeWavFile(file);
@@ -272,13 +286,13 @@ function App() {
         if (alt.success) res = alt;
       }
       if (res.success && res.code) {
-        setOfflineStatus(`Decoded: ${res.code} (${res.profile})`);
+        setOfflineStatus('');
         setScanResult(res.code);
-        setNotice(`Acoustic key recovered from WAV file: ${res.code}. Verifying & decrypting...`);
+        setNotice('Unlock sound found in the recording. Opening your message…');
         unlockWithCode(res.code);
       } else {
-        setOfflineStatus(`Decode error: ${res.error}`);
-        setError(res.error || 'Could not find a valid key sequence in this audio file.');
+        setOfflineStatus('');
+        setError('No unlock sound found in that recording. Ask the sender to record it again closer to the speaker, using "On a call / Send a recording" (soft beeps).');
       }
     } catch (err) {
       setOfflineStatus(`File error: ${err.message}`);
@@ -324,7 +338,7 @@ function App() {
 
       // Web Audio Pre-Filter: strip room rumble & low-frequency handling noise
       const filter = audioCtx.createBiquadFilter();
-      if (freqProfile === 'ultrasonic') {
+      if (freqProfile === 'ultrasonic' && !isMorse) {
         filter.type = 'highpass';
         filter.frequency.setValueAtTime(12000, audioCtx.currentTime);
       } else {
@@ -373,7 +387,7 @@ function App() {
           const speedLabel = res.decodedAtSpeed ? `${res.decodedAtSpeed}ms` : '';
           const fecLabel = res.fecCorrected ? ` | 1-bit FEC corrected (bit #${res.fecBitIndex})` : '';
           if (res.modulation === 'morse') {
-            setNotice(`Ultrasonic Morse key verified! Code: ${res.code} | CRC-8 ✓ | Carrier: ${(res.freqMarkHz / 1000).toFixed(1)} kHz | Dot: ${res.unitMs}ms`);
+            setNotice('Unlock sound recognised. Opening your message…');
             unlockWithCode(res.code);
             return;
           }
@@ -388,7 +402,9 @@ function App() {
       processor.connect(audioCtx.destination);
     } catch (e) {
       setScanState('idle');
-      setMicError(e.message || 'Microphone permission failed.');
+      setMicError(/denied|permission|NotAllowed/i.test(e.message || e.name || '')
+        ? 'Microphone access was blocked. Allow the microphone in your browser\'s address bar, then press Start listening again.'
+        : (e.message || 'Could not start the microphone.'));
     }
   }
 
@@ -562,9 +578,9 @@ function App() {
   async function unlockWithCode(codeToUse) {
     clearAlerts(); setDecrypted('');
     const targetCode = (codeToUse || scanResult).trim().toUpperCase();
-    if (!receiveId.trim()) return setError('Open the complete receiver link or enter the message ID.');
-    if (!receiverKey.trim()) return setError('The key fragment is missing. Open the original complete secure link.');
-    if (!targetCode) return setError('Listen for the sender\'s ultrasonic frequency sequence first.');
+    if (!receiveId.trim()) return setError('Paste the secure link you received first (step 1).');
+    if (!receiverKey.trim()) return setError('The link is incomplete — the part after # is missing. Ask the sender to copy the whole link again.');
+    if (!targetCode) return setError('Start listening and ask the sender to play the unlock sound.');
     if (!demoMode && !configured) return setError('Firebase is not configured yet. Switch to Local Demo Mode or follow README.md.');
     setBusy(true);
     try {
@@ -574,7 +590,7 @@ function App() {
       }, demoMode);
       const plaintext = await decryptMessage(encrypted, receiverKey.trim());
       setDecrypted(plaintext);
-      setNotice('Challenge accepted! CRC-8 verified and message decrypted locally.');
+      setNotice('Unlocked! Your message is now shown in the message panel. It opens only once — read it before you leave.');
     } catch (e) {
       setError(e.message || 'Could not unlock this message.');
     } finally {
@@ -583,6 +599,7 @@ function App() {
   }
 
   const isActive = sonicSymbol === 1 || sonicSymbol === 0;
+  const linkLoaded = !!(receiveId.trim() && receiverKey.trim());
 
   return (
     <div className="shell">
@@ -625,10 +642,10 @@ function App() {
           <div className="hero-copy">
             <div className="eyebrow"><span /> PRIVATE BY PRESENCE</div>
             <h1>Some messages<br />deserve <em>another lock.</em></h1>
-            <p>Encrypted in your browser. Unlocked after a live ultrasonic frequency challenge — inaudible to humans, verified by microphone. Designed for messages that deserve a deliberate second step.</p>
+            <p>Lock a message in your browser and share the link. It opens only after the receiver's microphone hears your unlock sound — a Morse code played on a frequency humans can't hear.</p>
             <div className="pills">
               <span><ShieldCheck size={14} /> AES-256-GCM</span>
-              <span><Waves size={14} /> Ultrasonic FSK + CRC-8</span>
+              <span><Waves size={14} /> Ultrasonic Morse + CRC-8</span>
               <span><KeyRound size={14} /> Local Decryption</span>
             </div>
           </div>
@@ -658,11 +675,11 @@ function App() {
           <div className="workspace-head">
             <div>
               <div className="kicker">SECURE MESSAGE WORKSPACE</div>
-              <h2>Choose your side.</h2>
+              <h2>{mode === 'send' ? 'Send a locked message' : 'Open a locked message'}</h2>
             </div>
             <div className="tabs">
               <button className={mode === 'send' ? 'active' : ''} onClick={() => { setMode('send'); clearAlerts(); }}>
-                <Send size={15} /> Sender
+                <Send size={15} /> I'm sending
               </button>
               <button className={mode === 'receive' ? 'active' : ''} onClick={() => {
                 setMode('receive');
@@ -672,7 +689,7 @@ function App() {
                   if (!receiverKey) setReceiverKey(created.keyFragment);
                 }
               }}>
-                <ScanLine size={15} /> Receiver
+                <ScanLine size={15} /> I'm receiving
               </button>
             </div>
           </div>
@@ -680,7 +697,7 @@ function App() {
           {demoMode ? (
             <div className="demo-banner">
               <Sparkles size={16} />
-              <span><b>Local Demo Mode Active:</b> Ciphertext & one-time challenges are simulated locally. You can test encryption, ultrasonic transmission, microphone scanning, and unlocking immediately without deploying Cloud Functions!</span>
+              <span><b>Demo mode:</b> messages are stored only in this browser, so sender and receiver must use this same browser. To send to another device, switch to Cloud.</span>
               <button type="button" onClick={() => { setDemoMode(false); localStorage.setItem('optilock_demo_mode', 'false'); }}>Use Cloud</button>
             </div>
           ) : (
@@ -705,8 +722,8 @@ function App() {
                 <div className="panel-heading">
                   <div className="panel-icon"><MessageSquareLock size={19} /></div>
                   <div>
-                    <h3>Compose a message</h3>
-                    <p>Your words are encrypted before upload.</p>
+                    <h3><span className="step-num">1</span> Write & lock your message</h3>
+                    <p>It is encrypted on this device before anything is uploaded.</p>
                   </div>
                 </div>
                 <form onSubmit={createMessage}>
@@ -723,7 +740,7 @@ function App() {
                     <span>{message.length}/4000 characters</span>
                     <span><LockKeyhole size={12} /> Encrypted locally</span>
                   </div>
-                  <label htmlFor="expiry">MESSAGE EXPIRY</label>
+                  <label htmlFor="expiry">DELETE IF NOT OPENED WITHIN</label>
                   <select id="expiry" value={expiry} onChange={e => setExpiry(e.target.value)}>
                     <option value="10">10 minutes</option>
                     <option value="30">30 minutes</option>
@@ -732,265 +749,176 @@ function App() {
                     <option value="1440">24 hours</option>
                   </select>
                   <button className="primary" disabled={busy || !message.trim()}>
-                    {busy ? <><RefreshCw className="spin" size={16} /> Creating…</> : <><LockKeyhole size={16} /> Encrypt & create challenge <ArrowRight size={16} /></>}
+                    {busy ? <><RefreshCw className="spin" size={16} /> Creating…</> : <><LockKeyhole size={16} /> Lock message <ArrowRight size={16} /></>}
                   </button>
                 </form>
                 <div className="trust">
                   <Shield size={15} />
-                  <span>Firebase receives ciphertext and the IV — never the plaintext or AES key.</span>
+                  <span>The server only ever stores scrambled (encrypted) text. The key travels inside your link and never reaches the server.</span>
                 </div>
               </section>
 
-              {/* Sonic Transmitter Panel */}
+              {/* Step 2 + 3: Share link, play unlock sound */}
               <section className="panel challenge-panel">
                 <div className="panel-heading">
                   <div className="panel-icon amber"><Radio size={19} /></div>
                   <div>
-                    <h3>Ultrasonic challenge</h3>
-                    <p>Near-ultrasonic FSK pulse sequence with CRC-8 validation.</p>
+                    <h3>Share & unlock</h3>
+                    <p>The link alone can't open the message — the receiver also has to hear the sound.</p>
                   </div>
                 </div>
 
                 {created ? (
                   <>
-                    <div className="created">
-                      <span className="success-ring"><Check size={22} /></span>
-                      <b>Message sealed successfully</b>
-                      <small>Reference · {created.messageId.slice(0, 12)}…</small>
-                    </div>
-
-                    <div className="share">
-                      <div>
-                        <small>SECURE RECEIVER LINK</small>
-                        <p>{created.link.slice(0, 45)}…</p>
-                      </div>
-                      <button className="square" onClick={() => copyText(created.link, 'Receiver link')} title="Copy receiver link">
-                        <Copy size={16} />
-                      </button>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-                      <button
-                        type="button"
-                        className="secondary"
-                        style={{ flex: 1, minHeight: '36px', fontSize: '11px', margin: 0 }}
-                        onClick={() => {
-                          setMode('receive');
-                          setReceiveId(created.messageId);
-                          setReceiverKey(created.keyFragment);
-                          clearAlerts();
-                          setNotice('Switched to Receiver tab with message ID and AES key loaded.');
-                        }}
-                      >
-                        <ScanLine size={14} /> Test in Receiver Tab
-                      </button>
-                      <button
-                        type="button"
-                        className="secondary"
-                        style={{ flex: 1, minHeight: '36px', fontSize: '11px', margin: 0 }}
-                        onClick={() => window.open(`/beam.html?code=${created.challengeCode}`, '_blank')}
-                        title="Open dedicated ultrasonic projector"
-                      >
-                        <ExternalLink size={14} /> Fullscreen Beam Page
-                      </button>
-                    </div>
-
-                    {/* Modulation Selector: Ultrasonic Morse vs BFSK */}
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
-                      {[['morse', '·–· Morse (OOK)'], ['bfsk', '⇅ Binary FSK']].map(([k, lbl]) => (
-                        <button
-                          key={k}
-                          type="button"
-                          className={`quiet ${modulation === k ? 'active' : ''}`}
-                          style={{
-                            flex: 1, padding: '6px', fontSize: '11px',
-                            borderColor: modulation === k ? 'var(--lime)' : '#28372e',
-                            color: modulation === k ? 'var(--lime)' : '#819086'
-                          }}
-                          disabled={sonicRunning}
-                          onClick={() => setModulation(k)}
-                        >
-                          {lbl}
+                    <div className="guide-step">
+                      <div className="guide-title"><span className="step-num">2</span> Send this link to the receiver</div>
+                      <p className="hint">Use any chat app (WhatsApp, email, SMS). It is useless without step 3.</p>
+                      <div className="link-row">
+                        <code>{created.link}</code>
+                        <button type="button" className="secondary" onClick={() => copyText(created.link, 'Secure link')}>
+                          <Copy size={14} /> Copy link
                         </button>
-                      ))}
+                      </div>
+                      <p className="hint"><Clock3 size={11} /> Expires at {new Date(created.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · can be unlocked only once</p>
                     </div>
 
-                    {/* Frequency Band Selector */}
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
-                      <button
-                        type="button"
-                        className={`quiet ${freqProfile === 'ultrasonic' ? 'active' : ''}`}
-                        style={{
-                          flex: 1, padding: '6px', fontSize: '11px',
-                          borderColor: freqProfile === 'ultrasonic' ? 'var(--lime)' : '#28372e',
-                          color: freqProfile === 'ultrasonic' ? 'var(--lime)' : '#819086'
-                        }}
-                        onClick={() => setFreqProfile('ultrasonic')}
-                      >
-                        <EarOff size={13} style={{ display: 'inline', marginRight: '4px' }} />
-                        {isMorse ? 'Ultrasonic (18.5 kHz)' : 'Near-Ultrasonic (19.5/20.5 kHz)'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`quiet ${freqProfile === 'audible' ? 'active' : ''}`}
-                        style={{
-                          flex: 1, padding: '6px', fontSize: '11px',
-                          borderColor: freqProfile === 'audible' ? 'var(--lime)' : '#28372e',
-                          color: freqProfile === 'audible' ? 'var(--lime)' : '#819086'
-                        }}
-                        onClick={() => setFreqProfile('audible')}
-                      >
-                        <Volume2 size={13} style={{ display: 'inline', marginRight: '4px' }} />
-                        {isMorse ? 'Audible Lab (1.0 kHz)' : 'Audible Lab (1.0/2.0 kHz)'}
-                      </button>
-                    </div>
-
-                    {/* Speed & Loop Controls */}
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', fontSize: '11px' }}>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        {['turbo', 'balanced', 'safe'].map(s => (
+                    <div className="guide-step">
+                      <div className="guide-title"><span className="step-num">3</span> Where is the receiver?</div>
+                      <div className="choice-grid">
+                        {DELIVERY_OPTIONS.map(opt => (
                           <button
-                            key={s}
+                            key={opt.key}
                             type="button"
-                            className={`quiet ${sonicSpeed === s ? 'active' : ''}`}
-                            style={{
-                              padding: '3px 8px',
-                              borderRadius: '4px',
-                              border: sonicSpeed === s ? '1px solid var(--lime)' : '1px solid #28372e',
-                              color: sonicSpeed === s ? 'var(--lime)' : '#819086'
-                            }}
-                            onClick={() => setSonicSpeed(s)}
+                            className={`choice ${delivery === opt.key ? 'active' : ''}`}
+                            disabled={sonicRunning}
+                            onClick={() => chooseDelivery(opt.key)}
                           >
-                            {s.toUpperCase()}{isMorse ? ` · ${MORSE_UNIT_MS[s]}ms dot` : ''}
+                            <opt.icon size={18} />
+                            <b>{opt.title}</b>
+                            <small>{opt.sub}</small>
                           </button>
                         ))}
                       </div>
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', margin: 0 }}>
-                        <input type="checkbox" checked={sonicLoop} onChange={e => setSonicLoop(e.target.checked)} />
-                        <span>Loop continuously</span>
-                      </label>
-                    </div>
+                      <p className="hint tip">{DELIVERY_OPTIONS.find(o => o.key === delivery)?.tip}</p>
 
-                    {/* Waveform Selector & Volume Slider */}
-                    {isMorse ? (
-                      <div style={{ font: '10px "DM Mono", monospace', color: '#718078', marginBottom: '8px', wordBreak: 'break-word' }}>
-                        <span style={{ color: '#b8f078' }}>MORSE FRAME:</span> {encodeMorseSequence(created.challengeCode).morseText}
-                        <span style={{ color: '#536b56' }}> · ≈{(encodeMorseSequence(created.challengeCode).durationMs(MORSE_UNIT_MS[sonicSpeed]) / 1000).toFixed(1)}s · sine carrier, click-free keying</span>
-                      </div>
-                    ) : (
-                    <div style={{ display: 'flex', gap: '6px', marginBottom: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ font: '9px "DM Mono", monospace', color: '#718078', letterSpacing: '.1em', alignSelf: 'center', marginRight: '4px' }}>CARRIER:</span>
-                      {['sine', 'square', 'triangle', 'sawtooth'].map(wf => (
-                        <button
-                          key={wf}
-                          type="button"
-                          className={`quiet ${txWaveform === wf ? 'active' : ''}`}
-                          style={{
-                            padding: '3px 7px', fontSize: '10px',
-                            borderColor: txWaveform === wf ? 'var(--lime)' : '#28372e',
-                            color: txWaveform === wf ? 'var(--lime)' : '#718078'
-                          }}
-                          onClick={() => setTxWaveform(wf)}
-                        >
-                          {wf === 'sine' ? '∿' : wf === 'square' ? '⊓' : wf === 'triangle' ? '△' : '⋰'} {wf.charAt(0).toUpperCase() + wf.slice(1)}
+                      <button className="primary" onClick={runSonic} style={{ marginTop: '12px' }}>
+                        {sonicRunning ? <><Square size={16} /> Stop sound</> : <><Play size={16} /> Play unlock sound</>}
+                      </button>
+                      {delivery === 'recording' && (
+                        <button type="button" className="secondary" onClick={downloadKeyAudio} style={{ marginTop: '8px' }}>
+                          <Download size={15} /> Download sound file instead
                         </button>
-                      ))}
-                    </div>
-                    )}
-
-                    {/* Transmitter Volume Slider */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', background: '#0b110e', padding: '6px 10px', borderRadius: '6px', border: '1px solid #1a261f' }}>
-                      <span style={{ font: '9px "DM Mono", monospace', color: '#718078', letterSpacing: '.1em' }}>OUTPUT LEVEL:</span>
-                      <input
-                        type="range"
-                        min="20"
-                        max="100"
-                        value={txVolume}
-                        onChange={e => setTxVolume(Number(e.target.value))}
-                        style={{ flex: 1, accentColor: 'var(--lime)', height: '4px', cursor: 'pointer' }}
-                      />
-                      <span style={{ font: '9px "DM Mono", monospace', color: 'var(--lime)', width: '32px', textAlign: 'right' }}>{txVolume}%</span>
+                      )}
                     </div>
 
-                    {/* Sonic Projector & WAV Export Buttons */}
-                    <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-                      <button className="secondary" onClick={runSonic} style={{ flex: 1, margin: 0 }}>
-                        {sonicRunning ? <><Square size={16} /> Stop Transmission</> : <><Play size={16} /> Broadcast {bandLabel(freqProfile)}</>}
-                      </button>
-                      <button
-                        type="button"
-                        className="quiet"
-                        onClick={downloadKeyAudio}
-                        style={{ padding: '0 12px', fontSize: '11px', borderColor: '#355338', color: 'var(--lime)' }}
-                        title="Export audio key as WAV file (Channel B File Transfer)"
-                      >
-                        <Download size={14} style={{ marginRight: '4px' }} /> Save key.wav
-                      </button>
-                    </div>
-
-                    {/* Sonic Visualization Box */}
-                    <div
-                      className="flash"
-                      style={{
-                        background: '#080b09',
-                        color: '#ffffff',
-                        position: 'relative',
-                        minHeight: '140px'
-                      }}
-                    >
+                    {/* Live transmit status */}
+                    <div className="flash" style={{ background: '#080b09', color: '#fff', position: 'relative', minHeight: '110px' }}>
                       {!sonicRunning ? (
                         <div>
-                          <Waves size={28} />
-                          <b>READY TO BROADCAST</b>
-                          <small>Receiver: place microphone near this device</small>
+                          <Waves size={24} />
+                          <b>READY</b>
+                          <small>{delivery === 'nearby' ? 'You will hear nothing — that is normal.' : 'You will hear soft beeps.'}</small>
                         </div>
                       ) : (
                         <div style={{ width: '100%' }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', marginBottom: '8px' }}>
-                            <EarOff size={14} style={{ color: '#78c8f0' }} />
-                            <span style={{ font: '700 12px "DM Mono", monospace', color: sonicSymbol === 1 ? '#b8f078' : sonicSymbol === 0 ? '#78c8f0' : '#555' }}>
+                            <span style={{ font: '700 12px "DM Mono", monospace', color: isActive ? '#b8f078' : '#555' }}>
                               {isMorse
-                                ? (sonicSymbol === 1 ? `TONE ${(MORSE_PROFILES[freqProfile]?.carrier || 18500) / 1000}kHz` : 'GAP')
+                                ? (sonicSymbol === 1 ? `TONE ${(MORSE_PROFILES[freqProfile]?.carrier || 18500) / 1000} kHz` : 'GAP')
                                 : sonicSymbol === 1 ? `MARK ${FREQ_MARK / 1000}kHz` : sonicSymbol === 0 ? `SPACE ${FREQ_SPACE / 1000}kHz` : 'SILENT'}
                             </span>
                             <span style={{ font: '600 11px "DM Mono", monospace', color: '#819086' }}>
-                              CYCLE #{sonicCycle}
+                              {sonicLoop ? `REPEAT #${sonicCycle}` : ''}
                             </span>
                           </div>
                           <div className="sonic-wave-bars" style={{ justifyContent: 'center', marginBottom: '8px' }}>
                             {Array.from({ length: 24 }).map((_, i) => {
-                              const height = isActive
-                                ? 8 + Math.sin(wavePhase + i * 0.45) * 14 + Math.sin(wavePhase * 1.2 + i * 0.8) * 6
-                                : 3;
+                              const height = isActive ? 8 + Math.sin(wavePhase + i * 0.45) * 14 + Math.sin(wavePhase * 1.2 + i * 0.8) * 6 : 3;
                               return (
-                                <div
-                                  key={i}
-                                  className="wave-bar"
-                                  style={{
-                                    height: `${Math.max(2, height)}px`,
-                                    background: sonicSymbol === 1 ? '#b8f078' : sonicSymbol === 0 ? '#78c8f0' : '#333',
-                                    opacity: isActive ? 0.85 : 0.25
-                                  }}
-                                />
+                                <div key={i} className="wave-bar" style={{
+                                  height: `${Math.max(2, height)}px`,
+                                  background: sonicSymbol === 1 ? '#b8f078' : sonicSymbol === 0 ? '#78c8f0' : '#333',
+                                  opacity: isActive ? 0.85 : 0.25
+                                }} />
                               );
                             })}
                           </div>
-                          <div style={{ font: '600 13px "DM Mono", monospace', color: 'var(--lime)' }}>
-                            Progress: {sonicProgress}%
+                          <div style={{ font: '600 12px "DM Mono", monospace', color: 'var(--lime)' }}>
+                            {sonicProgress}% · keep playing until the receiver sees "Unlocked"
                           </div>
                         </div>
                       )}
                     </div>
 
-                    <div className="challenge-meta">
-                      <span><Clock3 size={13} /> Expires {new Date(created.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                      <button onClick={() => copyText(created.challengeCode, 'Test challenge')}>
-                        <Copy size={12} /> Challenge: <b>{created.challengeCode}</b>
-                      </button>
-                    </div>
-                    <p className="micro">{isMorse
-                      ? 'Ultrasonic Morse: <KA> + 8 code chars + CRC-8 + <AR>, keyed on/off on one inaudible carrier. Place receiver microphone near this device\'s speaker.'
-                      : 'CRC-8 protected Manchester FSK protocol. Place receiver microphone near this device\'s speaker.'}</p>
+                    {/* Advanced (collapsed) */}
+                    <details className="advanced">
+                      <summary>Advanced settings</summary>
+                      <div className="advanced-body">
+                        <div className="adv-row">
+                          <span>Signal type</span>
+                          <div className="seg">
+                            {[['morse', 'Morse'], ['bfsk', 'Binary FSK']].map(([k, lbl]) => (
+                              <button key={k} type="button" className={modulation === k ? 'active' : ''} disabled={sonicRunning} onClick={() => setModulation(k)}>{lbl}</button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="adv-row">
+                          <span>Frequency</span>
+                          <div className="seg">
+                            <button type="button" className={freqProfile === 'ultrasonic' ? 'active' : ''} disabled={sonicRunning} onClick={() => setFreqProfile('ultrasonic')}>
+                              {isMorse ? 'Silent 18.5 kHz' : 'Silent 19.5/20.5 kHz'}
+                            </button>
+                            <button type="button" className={freqProfile === 'audible' ? 'active' : ''} disabled={sonicRunning} onClick={() => setFreqProfile('audible')}>
+                              {isMorse ? 'Audible 1 kHz' : 'Audible 1/2 kHz'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="adv-row">
+                          <span>Speed</span>
+                          <div className="seg">
+                            {['turbo', 'balanced', 'safe'].map(s => (
+                              <button key={s} type="button" className={sonicSpeed === s ? 'active' : ''} disabled={sonicRunning} onClick={() => setSonicSpeed(s)}>
+                                {s === 'turbo' ? 'Fast' : s === 'balanced' ? 'Normal' : 'Slow & sure'}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="adv-row">
+                          <span>Volume</span>
+                          <input type="range" min="20" max="100" value={txVolume} onChange={e => setTxVolume(Number(e.target.value))} style={{ flex: 1, accentColor: 'var(--lime)' }} />
+                          <span style={{ width: '36px', textAlign: 'right' }}>{txVolume}%</span>
+                        </div>
+                        <label className="adv-check">
+                          <input type="checkbox" checked={sonicLoop} onChange={e => setSonicLoop(e.target.checked)} /> Repeat sound until stopped
+                        </label>
+                        {!isMorse && (
+                          <div className="adv-row">
+                            <span>Waveform</span>
+                            <div className="seg">
+                              {['sine', 'square', 'triangle', 'sawtooth'].map(wf => (
+                                <button key={wf} type="button" className={txWaveform === wf ? 'active' : ''} onClick={() => setTxWaveform(wf)}>{wf}</button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {isMorse && (
+                          <p className="hint mono">Morse frame: {encodeMorseSequence(created.challengeCode).morseText} · ≈{(encodeMorseSequence(created.challengeCode).durationMs(MORSE_UNIT_MS[sonicSpeed]) / 1000).toFixed(0)}s</p>
+                        )}
+                        <div className="adv-row">
+                          <button type="button" className="quiet" onClick={() => setShowCode(v => !v)}>
+                            <Eye size={13} /> {showCode ? `Code: ${created.challengeCode}` : 'Show unlock code (testing only)'}
+                          </button>
+                          <button type="button" className="quiet" onClick={() => window.open(`/beam.html?code=${created.challengeCode}`, '_blank')}>
+                            <ExternalLink size={13} /> Fullscreen beam page
+                          </button>
+                          <button type="button" className="quiet" onClick={() => {
+                            setMode('receive'); setReceiveId(created.messageId); setReceiverKey(created.keyFragment); clearAlerts();
+                          }}>
+                            <ScanLine size={13} /> Test as receiver here
+                          </button>
+                        </div>
+                      </div>
+                    </details>
                   </>
                 ) : (
                   <div className="empty">
@@ -998,14 +926,14 @@ function App() {
                       <LockKeyhole size={27} />
                       <div className="wave">{Array.from({ length: 9 }, (_, i) => <i key={i} style={{ height: `${7 + (i * 7) % 15}px` }} />)}</div>
                     </div>
-                    <b>Your challenge appears here</b>
-                    <p>Encrypt a message first. Sonic-LOCK will generate a near-ultrasonic FSK sequence for the receiver microphone to decode — completely inaudible to humans.</p>
+                    <b>Start with step 1</b>
+                    <p>Write your message and press <b>Lock message</b>. You'll then get a link to share and an unlock sound to play.</p>
                     <div className="steps">
-                      <span><i>01</i> Encrypt</span>
+                      <span><i>01</i> Write & lock</span>
                       <ArrowRight size={12} />
-                      <span><i>02</i> Sonic Beam</span>
+                      <span><i>02</i> Share link</span>
                       <ArrowRight size={12} />
-                      <span><i>03</i> Unlock</span>
+                      <span><i>03</i> Play sound</span>
                     </div>
                   </div>
                 )}
@@ -1013,280 +941,141 @@ function App() {
             </div>
           ) : (
             <div className="columns">
-              {/* Receiver Scanner Panel */}
+              {/* Receiver: guided steps */}
               <section className="panel">
                 <div className="panel-heading">
                   <div className="panel-icon"><Mic size={19} /></div>
                   <div>
-                    <h3>Verify & unlock</h3>
-                    <p>Real-time ultrasonic microphone decoder with instant CRC-8 verification.</p>
+                    <h3>Unlock a message</h3>
+                    <p>Two steps: open the link, then let your mic hear the sender's sound.</p>
                   </div>
                 </div>
 
-                <label htmlFor="message-id">MESSAGE ID <small>URL OR 32-HEX ID</small></label>
-                <input
-                  id="message-id"
-                  value={receiveId}
-                  onChange={e => handleMessageIdChange(e.target.value)}
-                  placeholder="Filled from secure link or paste full receiver URL"
-                />
-
-                <label htmlFor="receiver-key">KEY FRAGMENT <small>{receiverKey ? 'KEY READY' : 'REQUIRED FROM LINK #'}</small></label>
-                <input
-                  id="receiver-key"
-                  value={receiverKey}
-                  onChange={e => setReceiverKey(e.target.value)}
-                  placeholder="AES-256 key from link hash (loaded automatically)"
-                />
-
-                <label>ACOUSTIC MICROPHONE SCANNER <small>{scanState === 'scanning' ? 'ACTIVE' : 'READY'}</small></label>
-                <div className="camera live-scanner-box" style={{ height: '170px' }}>
-                  {scanState !== 'scanning' ? (
-                    <div className="camera-empty">
-                      <div className="scan-box">
-                        <span /><span /><span /><span />
-                        <Waves size={32} />
-                      </div>
-                      <b>{scanState === 'done' ? 'Frequency sequence captured & verified' : 'Microphone standing by'}</b>
-                      <small>Click below to start acoustic listener (auto-detects speed & profile)</small>
-                    </div>
+                {/* Step 1: link */}
+                <div className="guide-step">
+                  <div className="guide-title">
+                    <span className="step-num">{linkLoaded ? <Check size={11} /> : '1'}</span>
+                    {linkLoaded ? 'Secure link loaded' : 'Paste the secure link you received'}
+                  </div>
+                  {linkLoaded ? (
+                    <p className="hint">Message {receiveId.slice(0, 10)}… is ready. <button type="button" className="link-btn" onClick={() => { setReceiveId(''); setReceiverKey(''); }}>Use a different link</button></p>
                   ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '6px', width: '100%' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <Radio size={20} className="spin-slow" style={{ color: rxStatus === 'receiving' ? 'var(--lime)' : rxStatus === 'detecting' ? 'var(--amber)' : '#555' }} />
-                        <b style={{ color: '#fff', font: '600 13px Manrope, sans-serif' }}>
-                          {rxStatus === 'receiving' ? `RECEIVING ${rxProgress}%` : rxStatus === 'detecting' ? 'SIGNAL DETECTED' : 'LISTENING...'}
-                        </b>
-                      </div>
-                      {/* Live Signal Quality Indicators */}
-                      <div style={{ display: 'flex', gap: '12px', font: '9px "DM Mono", monospace', color: '#718078' }}>
-                        <span style={{ color: rxTelemetry?.snrDb > 10 ? '#b8f078' : rxTelemetry?.snrDb > 5 ? 'var(--amber)' : '#ff9e94' }}>
-                          SNR: {rxTelemetry?.snrDb?.toFixed(1) || '—'} dB
-                        </span>
-                        <span>CONF: {rxTelemetry?.symbolConfidence || 0}%</span>
-                        <span>NF: {((rxTelemetry?.noiseFloor || 0) * 1000).toFixed(1)}</span>
-                      </div>
-                      {/* Live Morse letters */}
-                      {rxTelemetry?.modulation === 'morse' && (
-                        <div style={{ width: '92%', maxWidth: '290px', textAlign: 'center' }}>
-                          <div style={{ font: '8px "DM Mono", monospace', color: '#536b56', marginBottom: '3px' }}>
-                            {rxTelemetry.sfdFound ? '<KA> LOCKED' : 'WAITING FOR <KA>'}{rxTelemetry.unitMs ? ` · DOT ${rxTelemetry.unitMs}ms` : ''}
-                          </div>
-                          <div style={{ font: '11px "DM Mono", monospace', color: '#b8f078', minHeight: '14px', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                            {rxTelemetry.morseText || (rxTelemetry.morseLetters || []).join(' ') || '·'}
-                          </div>
-                        </div>
-                      )}
-                      {/* Decoded Bits Live Stream (5-byte blocks with CRC-8 and FEC highlighting) */}
-                      {rxTelemetry?.bitsDecoded && rxTelemetry.bitsDecoded.length > 0 && (
-                        <div style={{ width: '92%', maxWidth: '270px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', font: '8px "DM Mono", monospace', color: '#536b56', marginBottom: '3px' }}>
-                            <span>BITS: {rxTelemetry.bitsDecoded.length}/40</span>
-                            {rxTelemetry.fecCorrected && (
-                              <span style={{ color: 'var(--amber)', fontWeight: 'bold' }}>
-                                FEC: BIT #{rxTelemetry.fecBitIndex} FIXED
-                              </span>
-                            )}
-                            <span>{rxTelemetry.bitsDecoded.length >= 40 ? (rxTelemetry.crcMatch ? 'CRC-8 ✓' : 'CHECKING...') : 'STREAMING'}</span>
-                          </div>
-                          <div style={{ display: 'flex', gap: '3px', justifyContent: 'center' }}>
-                            {[0, 1, 2, 3, 4].map(byteIdx => (
-                              <div
-                                key={byteIdx}
-                                style={{
-                                  display: 'flex', gap: '1px', padding: '1px',
-                                  borderRadius: '2px',
-                                  background: byteIdx === 4 ? '#18241b' : 'transparent',
-                                  border: byteIdx === 4 ? '1px dashed #3a5c3e' : 'none'
-                                }}
-                                title={byteIdx === 4 ? 'CRC-8 Checksum Byte' : `Payload Byte ${byteIdx}`}
-                              >
-                                {Array.from({ length: 8 }).map((_, bitInByte) => {
-                                  const i = byteIdx * 8 + bitInByte;
-                                  const hasBit = i < rxTelemetry.bitsDecoded.length;
-                                  const bit = hasBit ? rxTelemetry.bitsDecoded[i] : null;
-                                  const conf = rxTelemetry.bitConfidences?.[i] || 50;
-                                  const isFec = rxTelemetry.fecCorrected && rxTelemetry.fecBitIndex === i;
-
-                                  let color = '#1a2a1e';
-                                  if (hasBit) {
-                                    if (isFec) color = 'var(--amber)';
-                                    else if (bit === 1) color = conf > 70 ? '#b8f078' : conf > 40 ? '#8ac060' : '#5a7848';
-                                    else color = conf > 70 ? '#78c8f0' : conf > 40 ? '#5a9ab8' : '#3a6a80';
-                                  }
-
-                                  return (
-                                    <div
-                                      key={i}
-                                      title={hasBit ? `Bit ${i} (${byteIdx === 4 ? 'CRC' : `B${byteIdx}`}): ${bit} (${conf}% conf)${isFec ? ' [FEC Fixed]' : ''}` : `Bit ${i} (pending)`}
-                                      style={{
-                                        width: '4px', height: '11px',
-                                        background: color,
-                                        borderRadius: '1px',
-                                        opacity: hasBit ? (isFec ? 1 : (conf > 50 ? 1 : 0.65)) : 0.3,
-                                        boxShadow: isFec ? '0 0 4px var(--amber)' : 'none'
-                                      }}
-                                    />
-                                  );
-                                })}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      <small style={{ color: '#536b56', font: '9px "DM Mono", monospace' }}>
-                        {bandLabel(freqProfile)} · {isMorse ? 'Auto speed recovery' : 'Multi-speed scanning'}
-                        {rxTelemetry?.crcFailures > 0 && <span style={{ color: '#ff9e94' }}> · {rxTelemetry.crcFailures} CRC retries</span>}
-                      </small>
-                    </div>
+                    <input
+                      id="secure-link"
+                      onChange={e => handleMessageIdChange(e.target.value.trim())}
+                      placeholder="https://…?mode=receive&id=…#…"
+                    />
                   )}
                 </div>
 
-                {/* Enhanced Real-time Spectrogram HUD */}
-                {scanState === 'scanning' && (
-                  <div className="oscilloscope-container">
-                    <div className="oscilloscope-head">
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        <Activity size={12} /> {isMorse ? 'MORSE CARRIER' : 'FSK SPECTRUM'}
-                      </span>
-                      <span className={`signal-pill ${rxStatus === 'receiving' ? 'good' : rxSignal > (rxTelemetry?.adaptiveThreshold || 0.005) ? 'fair' : 'poor'}`}>
-                        {rxStatus === 'receiving'
-                          ? `LOCKING ${rxProgress}%`
-                          : rxSignal > (rxTelemetry?.adaptiveThreshold || 0.005)
-                            ? `SIGNAL (AGC: ${rxTelemetry?.agcGain?.toFixed(0) || '—'}x)`
-                            : 'SCANNING'}
-                      </span>
-                    </div>
-                    <canvas ref={spectrogramCanvasRef} width={320} height={56} className="waveform-canvas" />
-                    <div className="rx-progress-bar">
-                      <div className="rx-progress-fill" style={{ width: `${rxProgress}%` }} />
-                    </div>
-                    {/* Decode Diagnostics */}
-                    {rxTelemetry && (
-                      <div style={{ display: 'flex', justifyContent: 'space-between', font: '8px "DM Mono", monospace', color: '#536b56', marginTop: '5px' }}>
-                        <span>Scans: {rxTelemetry.decodeAttempts || 0}</span>
-                        <span style={{ color: rxTelemetry.sfdFound ? 'var(--lime)' : '#536b56' }}>
-                          {isMorse ? 'KA' : 'SFD'}: {rxTelemetry.sfdFound ? `${Math.round((rxTelemetry.sfdCorrelation || 0.95) * 100)}%` : '—'}
-                        </span>
-                        <span>Band: {rxTelemetry.detectedProfile === 'ultrasonic' ? (isMorse ? '18.5k' : '19.5k') : '1.0k'}</span>
-                        <span style={{ color: rxTelemetry.fecCorrected ? 'var(--amber)' : rxTelemetry.crcMatch ? 'var(--lime)' : '#536b56' }}>
-                          {rxTelemetry.fecCorrected ? 'FEC FIXED' : rxTelemetry.crcMatch ? 'CRC-8 ✓' : rxTelemetry.crcFailures > 0 ? `${rxTelemetry.crcFailures} retry` : '—'}
-                        </span>
-                        {rxTelemetry.decodedAtSpeed && (
-                          <span style={{ color: 'var(--amber)' }}>Speed: {rxTelemetry.decodedAtSpeed}ms</span>
-                        )}
+                {/* Step 2: listen */}
+                <div className="guide-step">
+                  <div className="guide-title"><span className="step-num">2</span> Hear the unlock sound</div>
+                  <p className="hint">Ask the sender to press <b>Play unlock sound</b>, then keep your device near their speaker (or near your call speaker). Silent and audible sounds are both detected automatically.</p>
+
+                  <div className="camera live-scanner-box" style={{ height: '150px' }}>
+                    {scanState !== 'scanning' ? (
+                      <div className="camera-empty">
+                        <div className="scan-box"><span /><span /><span /><span /><Waves size={30} /></div>
+                        <b>{scanState === 'done' ? 'Sound recognised' : 'Microphone is off'}</b>
+                        <small>{scanState === 'done' ? 'See your message on the right' : 'Press Start listening below'}</small>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '8px', width: '100%' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                          <Radio size={20} className="spin-slow" style={{ color: rxStatus === 'receiving' ? 'var(--lime)' : rxStatus === 'detecting' ? 'var(--amber)' : '#555' }} />
+                          <b style={{ color: '#fff', font: '600 13px Manrope, sans-serif' }}>
+                            {rxStatus === 'receiving' ? `Receiving… ${rxProgress}%` : rxStatus === 'detecting' ? 'Sound detected — hold still' : 'Listening…'}
+                          </b>
+                        </div>
+                        <div className="rx-progress-bar" style={{ width: '80%' }}>
+                          <div className="rx-progress-fill" style={{ width: `${rxProgress}%` }} />
+                        </div>
+                        <small style={{ color: '#718078', font: '10px "DM Mono", monospace' }}>
+                          {rxStatus === 'idle' ? 'Waiting for the sender to start the sound' : rxTelemetry?.morseText || ''}
+                        </small>
                       </div>
                     )}
                   </div>
-                )}
 
-                {/* Modulation Selector for Receiver */}
-                <div style={{ display: 'flex', gap: '8px', margin: '10px 0 0' }}>
-                  {[['morse', '·–· Morse'], ['bfsk', '⇅ BFSK']].map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`quiet ${modulation === k ? 'active' : ''}`}
-                      style={{
-                        flex: 1, padding: '4px', fontSize: '10px',
-                        borderColor: modulation === k ? 'var(--lime)' : '#28372e',
-                        color: modulation === k ? 'var(--lime)' : '#819086'
-                      }}
-                      disabled={scanState === 'scanning'}
-                      onClick={() => setModulation(k)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-
-                {/* Frequency Band Selector for Receiver */}
-                <div style={{ display: 'flex', gap: '8px', margin: '8px 0 8px' }}>
-                  <button
-                    type="button"
-                    className={`quiet ${freqProfile === 'ultrasonic' ? 'active' : ''}`}
-                    style={{
-                      flex: 1, padding: '4px', fontSize: '10px',
-                      borderColor: freqProfile === 'ultrasonic' ? 'var(--lime)' : '#28372e',
-                      color: freqProfile === 'ultrasonic' ? 'var(--lime)' : '#819086'
-                    }}
-                    onClick={() => setFreqProfile('ultrasonic')}
-                  >
-                    <EarOff size={11} style={{ marginRight: '4px' }} /> Near-Ultrasonic
-                  </button>
-                  <button
-                    type="button"
-                    className={`quiet ${freqProfile === 'audible' ? 'active' : ''}`}
-                    style={{
-                      flex: 1, padding: '4px', fontSize: '10px',
-                      borderColor: freqProfile === 'audible' ? 'var(--lime)' : '#28372e',
-                      color: freqProfile === 'audible' ? 'var(--lime)' : '#819086'
-                    }}
-                    onClick={() => setFreqProfile('audible')}
-                  >
-                    <Volume2 size={11} style={{ marginRight: '4px' }} /> Audible Lab
-                  </button>
-                </div>
-
-                <div className="camera-actions" style={{ display: 'flex', gap: '8px' }}>
                   {scanState !== 'scanning' ? (
                     <>
-                      <button className="secondary" onClick={startMicrophone} style={{ flex: 2, margin: 0 }}>
-                        <Mic size={15} /> Listen with Mic
+                      <button className="primary" onClick={startMicrophone} disabled={!linkLoaded}>
+                        <Mic size={16} /> Start listening
                       </button>
-                      <button
-                        type="button"
-                        className="quiet"
-                        onClick={runSyntheticLoopback}
-                        disabled={loopbackRunning}
-                        style={{
-                          flex: 1.2, margin: 0, padding: '0 8px', fontSize: '11px',
-                          borderColor: '#355338', color: 'var(--lime)', display: 'flex',
-                          alignItems: 'center', justifyContent: 'center', gap: '5px'
-                        }}
-                        title="Simulate acoustic transmission internally for instant zero-hardware testing"
-                      >
-                        <Repeat size={13} className={loopbackRunning ? 'spin' : ''} />
-                        <span>Loopback Test</span>
-                      </button>
-                      <label className="quiet" style={{
-                        flex: 1, margin: 0, cursor: 'pointer', display: 'flex',
-                        alignItems: 'center', justifyContent: 'center', gap: '5px',
-                        borderColor: '#355338', color: 'var(--lime)'
-                      }}>
-                        <Upload size={13} />
-                        <span>WAV</span>
-                        <input type="file" accept=".wav" onChange={handleOfflineWav} style={{ display: 'none' }} />
+                      <label className="secondary upload-btn" style={{ marginTop: '8px' }}>
+                        <Upload size={15} /> Or upload a recording (voice note / audio file)
+                        <input type="file" accept="audio/*,.wav,.ogg,.opus,.mp3,.m4a" onChange={handleOfflineWav} style={{ display: 'none' }} />
                       </label>
                     </>
                   ) : (
-                    <>
-                      <button className="secondary" onClick={() => unlockWithCode(scanResult)}>
-                        <ScanLine size={15} /> Manual Decode Check
-                      </button>
-                      <button className="quiet" onClick={() => { stopMicrophone(); setScanState('idle'); setLoopbackRunning(false); }}>
-                        Stop
-                      </button>
-                    </>
+                    <button className="secondary" style={{ marginTop: '12px' }} onClick={() => { stopMicrophone(); setScanState('idle'); setLoopbackRunning(false); }}>
+                      <Square size={15} /> Stop listening
+                    </button>
                   )}
+                  {offlineStatus && <p className="hint">{offlineStatus}</p>}
+                  {micError && <p className="inline-error">{micError}</p>}
                 </div>
-                {offlineStatus && <p style={{ font: '10px "DM Mono", monospace', color: 'var(--lime)', margin: '6px 0 0' }}>{offlineStatus}</p>}
 
-                {micError && <p className="inline-error">{micError}</p>}
+                <details className="advanced">
+                  <summary>Advanced & testing</summary>
+                  <div className="advanced-body">
+                    <div className="adv-row">
+                      <span>Signal type</span>
+                      <div className="seg">
+                        {[['morse', 'Morse'], ['bfsk', 'Binary FSK']].map(([k, lbl]) => (
+                          <button key={k} type="button" className={modulation === k ? 'active' : ''} disabled={scanState === 'scanning'} onClick={() => setModulation(k)}>{lbl}</button>
+                        ))}
+                      </div>
+                    </div>
+                    {!isMorse && (
+                      <div className="adv-row">
+                        <span>Frequency</span>
+                        <div className="seg">
+                          <button type="button" className={freqProfile === 'ultrasonic' ? 'active' : ''} onClick={() => setFreqProfile('ultrasonic')}>Silent</button>
+                          <button type="button" className={freqProfile === 'audible' ? 'active' : ''} onClick={() => setFreqProfile('audible')}>Audible</button>
+                        </div>
+                      </div>
+                    )}
 
-                <label htmlFor="challenge-code">DECODED CHALLENGE <small>8 HEX CHARACTERS · CRC-8 VERIFIED</small></label>
-                <input
-                  id="challenge-code"
-                  value={scanResult}
-                  maxLength={8}
-                  onChange={e => setScanResult(e.target.value.toUpperCase())}
-                  placeholder="Automatically decoded upon CRC-8 match"
-                />
-                <p className="micro">Microphone auto-triggers unlock on valid acoustic frame + CRC-8 match. Multi-speed scanning (50/80/120ms) with AGC noise adaptation and auto-retry on CRC failures.</p>
+                    {scanState === 'scanning' && (
+                      <div className="oscilloscope-container">
+                        <div className="oscilloscope-head">
+                          <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                            <Activity size={12} /> {isMorse ? 'MORSE CARRIER' : 'FSK SPECTRUM'}
+                          </span>
+                          <span>SNR {rxTelemetry?.snrDb ?? '—'} dB</span>
+                        </div>
+                        <canvas ref={spectrogramCanvasRef} width={320} height={56} className="waveform-canvas" />
+                        {rxTelemetry && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', font: '8px "DM Mono", monospace', color: '#536b56', marginTop: '5px' }}>
+                            <span>{isMorse ? 'KA' : 'SFD'}: {rxTelemetry.sfdFound ? '✓' : '—'}</span>
+                            <span>Band: {rxTelemetry.detectedProfile === 'ultrasonic' ? (isMorse ? '18.5k' : '19.5k') : '1.0k'}</span>
+                            <span>{rxTelemetry.crcMatch ? 'CRC-8 ✓' : rxTelemetry.crcFailures > 0 ? `${rxTelemetry.crcFailures} retry` : 'CRC —'}</span>
+                            {rxTelemetry.decodedAtSpeed && <span>{isMorse ? 'Dot' : 'Speed'}: {rxTelemetry.decodedAtSpeed}ms</span>}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
-                <button className="primary" onClick={() => unlockWithCode()} disabled={busy}>
-                  {busy ? <><RefreshCw className="spin" size={16} /> Verifying…</> : <><LockKeyhole size={16} /> Verify & decrypt <ArrowRight size={16} /></>}
-                </button>
+                    <button type="button" className="quiet" onClick={runSyntheticLoopback} disabled={loopbackRunning || scanState === 'scanning' || !linkLoaded}>
+                      <Repeat size={13} className={loopbackRunning ? 'spin' : ''} /> Run loopback self-test (no speaker needed)
+                    </button>
+
+                    <label htmlFor="challenge-code" style={{ marginTop: '12px' }}>MANUAL UNLOCK CODE <small>TESTING ONLY</small></label>
+                    <div className="link-row">
+                      <input id="challenge-code" value={scanResult} maxLength={8} onChange={e => setScanResult(e.target.value.toUpperCase())} placeholder="8-character code" />
+                      <button className="secondary" onClick={() => unlockWithCode()} disabled={busy || !scanResult}>
+                        {busy ? <RefreshCw className="spin" size={14} /> : <LockKeyhole size={14} />} Unlock
+                      </button>
+                    </div>
+
+                    <label htmlFor="message-id">MESSAGE ID</label>
+                    <input id="message-id" value={receiveId} onChange={e => handleMessageIdChange(e.target.value)} placeholder="From the secure link" />
+                    <label htmlFor="receiver-key">KEY FRAGMENT <small>PART AFTER # IN THE LINK</small></label>
+                    <input id="receiver-key" value={receiverKey} onChange={e => setReceiverKey(e.target.value)} placeholder="AES-256 key from link" />
+                  </div>
+                </details>
               </section>
 
               {/* Message Vault Panel */}
@@ -1310,12 +1099,12 @@ function App() {
                 ) : (
                   <div className="vault-empty">
                     <div className="vault-lock"><LockKeyhole size={32} /></div>
-                    <b>Nothing revealed yet</b>
-                    <p>After a valid ultrasonic challenge, the ciphertext will be returned and decrypted in this browser.</p>
+                    <b>Your message will appear here</b>
+                    <p>As soon as the unlock sound is recognised, the message is decrypted on this device and shown here.</p>
                     <div className="vault-check">
-                      <span><Check size={13} /> CRC-8 checksum verification</span>
-                      <span><Check size={13} /> AES-GCM integrity check</span>
-                      <span><Check size={13} /> Local zero-knowledge decryption</span>
+                      <span><Check size={13} /> Sound checked for errors (CRC-8)</span>
+                      <span><Check size={13} /> One-time code — works once, then expires</span>
+                      <span><Check size={13} /> Decrypted only on your device</span>
                     </div>
                   </div>
                 )}
@@ -1329,7 +1118,7 @@ function App() {
                       {showSecurity ? 'Hide security details' : 'View security details'} <ArrowRight size={12} />
                     </button>
                     {showSecurity && (
-                      <p className="expanded">This prototype uses AES-256-GCM encryption with near-ultrasonic FSK challenges and CRC-8 hardware verification for fast, 0-error physical proximity gating. The frequencies ({FREQ_MARK / 1000}–{FREQ_SPACE / 1000} kHz) are above human hearing range.</p>
+                      <p className="expanded">Messages are encrypted with AES-256-GCM in the sender's browser. The unlock code is a one-time 8-character code sent as Morse code on an 18.5 kHz tone (above adult hearing), protected by a CRC-8 checksum. The server stores only a hash of the code and releases the encrypted text once, after the correct code is presented.</p>
                     )}
                   </div>
                 </div>
@@ -1342,12 +1131,12 @@ function App() {
           <div>
             <div className="kicker">BUILT FOR INTENTIONAL SHARING</div>
             <h2>One message. One challenge. One unlock.</h2>
-            <p>Sonic-LOCK adds a live zero-error ultrasonic verification step to encrypted messaging.</p>
+            <p>Sonic-LOCK adds a "you must be here to hear it" step to encrypted messaging.</p>
           </div>
           <div className="bottom-pills">
             <span><ShieldCheck size={15} /> AES-GCM</span>
             <span><Clock3 size={15} /> Expiring messages</span>
-            <span><Waves size={15} /> Ultrasonic FSK CRC-8</span>
+            <span><Waves size={15} /> Ultrasonic Morse</span>
           </div>
         </section>
       </main>

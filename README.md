@@ -1,5 +1,7 @@
 # Sonic-LOCK & Sonic-KEY — Two-Channel Acoustic Key Delivery & Proximity Prototype
 
+> 📘 **New here? Read the [User Handbook](HANDBOOK.md)** — how to send and unlock a message, which sound mode to use, and troubleshooting.
+
 A dual-implementation prototype combining **cryptography**, **audio digital signal processing (DSP)**, and **out-of-band key delivery**:
 1. **Python CLI Engine (`sonic_key.py`)**: High-performance cryptographic & acoustic BFSK modem implementation across all 6 phases with sub-second coherent matched filtering.
 2. **Web Application (`index.html`, `beam.html`, `sensor.html`)**: Interactive React + Vite application with real-time Goertzel spectrum detection, Waveform Laboratory, offline `.wav` file decoding, and proximity challenge gating.
