@@ -179,7 +179,7 @@ function App() {
   async function createMessage(e) {
     e?.preventDefault(); clearAlerts(); setCreated(null);
     if (!message.trim()) return setError('Write a message before creating a secure link.');
-    if (!demoMode && !configured) return setError('Cloud mode isn't set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
+    if (!demoMode && !configured) return setError('Cloud mode is not set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
     setBusy(true);
     try {
       const encrypted = await encryptMessage(message.trim());
@@ -585,7 +585,7 @@ function App() {
     if (!receiveId.trim()) return setError('Paste the secure link you received first (step 1).');
     if (!receiverKey.trim()) return setError('The link is incomplete — the part after # is missing. Ask the sender to copy the whole link again.');
     if (!targetCode) return setError('Start listening and ask the sender to play the unlock sound.');
-    if (!demoMode && !configured) return setError('Cloud mode isn't set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
+    if (!demoMode && !configured) return setError('Cloud mode is not set up on this site yet (Firebase settings missing). Use Demo mode, or see HANDBOOK.md section 9.');
     setBusy(true);
     try {
       const encrypted = await callFunction('unlockMessage', {
