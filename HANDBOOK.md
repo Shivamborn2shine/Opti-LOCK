@@ -48,6 +48,28 @@ Sonic-LOCK lets you send a private message that opens **only when the receiver's
 
 ---
 
+## 4b. Live Link: chat directly over sound
+
+**Live Link** lets two devices talk to each other **through their speakers and microphones**. After the page has loaded, nothing goes through the internet or a server.
+
+1. Open Sonic-LOCK on both devices and select the **Live Link** tab.
+2. **Pick the sound.** Both devices must choose the same option: **Same room** (silent) or **Noisy room / far apart** (soft beeps).
+3. Put the devices close together (under 1 m) with the volume up.
+4. On **one** device press **Wait for connection**. On the **other** press **Connect**.
+5. The devices exchange a hello and agree on a secret key over sound. This takes about **20 seconds**.
+6. When both show **Connected**, check that **both screens show the same 6-digit safety code**. If the codes differ, someone may be interfering, so disconnect.
+7. Type a message and press **Send**. A one-line message takes about **6–7 seconds**. When the other device confirms it, the message shows **delivered**.
+
+| Good to know | |
+| :--- | :--- |
+| Speed | About 100 bits per second of sound. Short texts are best (max 600 bytes per message). |
+| One at a time | Sound can only go one way at a time, so wait for "delivered" before sending the next message. |
+| Lost sound | Damaged or missed packets are repaired (Reed–Solomon error correction) or re-sent automatically, up to 6 times. |
+| "not confirmed" | The message was sent, but the confirmation never came back. It may still have arrived, so ask the other person. |
+| Security | Messages are end-to-end encrypted (AES-256-GCM) with a key the two devices agree on over sound (ECDH P-256). The safety code protects against a man in the middle. |
+
+---
+
 ## 5. Choosing how to deliver the sound
 
 The sender picks one of three options in Step 3. The app chooses the right frequency automatically.
@@ -75,6 +97,9 @@ The sender picks one of three options in Step 3. The app chooses the right frequ
 | "This message has already been unlocked" | Each message opens once. Ask the sender to lock and send it again. |
 | "This message has expired" | The time limit has passed. Ask the sender for a new message. |
 | On a phone, nothing happens on `http://` | The page must be opened over **https://**. |
+| Live Link never connects | Both devices must pick the same sound. Move closer, turn the volume up, and keep the room quiet. If silent mode fails, try **Noisy room / far apart** on both. |
+| Live Link: "did not answer" | The other device stopped hearing you. Move closer and send again. Disconnect and reconnect if it keeps happening. |
+| "Cloud backend is not reachable" | Cloud mode is on but the backend isn't deployed. Use Demo mode or follow section 9. |
 
 ---
 
@@ -110,12 +135,21 @@ npm run dev
 ```
 Open the printed `http://localhost:5173` address. Demo mode works straight away.
 
-**Use it across two devices (Cloud mode):**
-1. Copy `.env.example` to `.env.local` and fill in your Firebase web-app settings.
-2. In the Firebase console, enable **Anonymous Authentication** and create a **Firestore** database.
-3. Deploy the backend: `npm run deploy` (Firestore rules and Cloud Functions; needs the Firebase Blaze plan).
-4. Deploy the website over HTTPS: `npm run deploy:web` (Firebase Hosting).
-5. Open the Hosting URL on both devices and switch to **Cloud mode**.
+**Live Link** needs no backend at all. Any HTTPS hosting works, including Vercel.
+
+**Locked messages across two devices (Cloud mode), with the website on Vercel:**
+1. **Vercel → Project → Settings → Environment Variables:** add the six `VITE_FIREBASE_*` values from `.env.local` (API key, auth domain, project ID, storage bucket, messaging sender ID, app ID). Vite reads them at **build time**, so **redeploy** after adding them.
+2. **Firebase console → Authentication → Sign-in method:** enable **Anonymous**. Under **Settings → Authorized domains**, add your Vercel domain (e.g. `your-app.vercel.app`).
+3. **Firebase console → Firestore Database:** create the database. Then deploy the security rules and the two Cloud Functions (needs the Firebase **Blaze** pay-as-you-go plan; normal use stays within the free allowance):
+   ```bash
+   npm install -g firebase-tools
+   firebase login
+   cd functions && npm install && cd ..
+   npm run deploy
+   ```
+4. Open the Vercel URL on both devices and switch the top-right toggle to **Cloud mode**.
+
+*Prefer the Firebase-only route?* `npm run deploy:web` publishes the site to Firebase Hosting instead of Vercel.
 
 **Testing without speakers:** on the receiver side, open **Advanced & testing**, then press **Run loopback self-test**.
 

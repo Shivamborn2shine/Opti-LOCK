@@ -17,6 +17,7 @@ import {
   MorseTransmitter, MorseStreamDecoder, MORSE_PROFILES, MORSE_UNIT_MS, encodeMorseSequence,
   generateMorseWavBlob, decodeMorseWavFile, simulateMorseLoopback
 } from './morseEngine';
+import LiveLink from './LiveLink';
 import './styles.css';
 
 // How the sender delivers the unlock sound. Chooses the frequency automatically.
@@ -30,7 +31,10 @@ const DELIVERY_OPTIONS = [
 ];
 
 function App() {
-  const [mode, setMode] = useState(new URLSearchParams(location.search).get('mode') === 'receive' ? 'receive' : 'send');
+  const [mode, setMode] = useState(() => {
+    const m = new URLSearchParams(location.search).get('mode');
+    return m === 'receive' || m === 'link' ? m : 'send';
+  });
   const [message, setMessage] = useState('');
   const [expiry, setExpiry] = useState('60');
   const [busy, setBusy] = useState(false);
@@ -675,7 +679,7 @@ function App() {
           <div className="workspace-head">
             <div>
               <div className="kicker">SECURE MESSAGE WORKSPACE</div>
-              <h2>{mode === 'send' ? 'Send a locked message' : 'Open a locked message'}</h2>
+              <h2>{mode === 'send' ? 'Send a locked message' : mode === 'receive' ? 'Open a locked message' : 'Live chat over sound'}</h2>
             </div>
             <div className="tabs">
               <button className={mode === 'send' ? 'active' : ''} onClick={() => { setMode('send'); clearAlerts(); }}>
@@ -691,10 +695,13 @@ function App() {
               }}>
                 <ScanLine size={15} /> I'm receiving
               </button>
+              <button className={mode === 'link' ? 'active' : ''} onClick={() => { setMode('link'); clearAlerts(); }}>
+                <Radio size={15} /> Live Link
+              </button>
             </div>
           </div>
 
-          {demoMode ? (
+          {mode === 'link' ? null : demoMode ? (
             <div className="demo-banner">
               <Sparkles size={16} />
               <span><b>Demo mode:</b> messages are stored only in this browser, so sender and receiver must use this same browser. To send to another device, switch to Cloud.</span>
@@ -715,7 +722,7 @@ function App() {
           {error && <div className="alert error"><AlertTriangle size={17} /><span>{error}</span><button onClick={() => setError('')}><X size={15} /></button></div>}
           {notice && <div className="alert success"><CircleCheck size={17} /><span>{notice}</span><button onClick={() => setNotice('')}><X size={15} /></button></div>}
 
-          {mode === 'send' ? (
+          {mode === 'link' ? <LiveLink /> : mode === 'send' ? (
             <div className="columns">
               {/* Compose Panel */}
               <section className="panel">

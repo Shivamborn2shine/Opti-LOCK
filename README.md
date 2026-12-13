@@ -1,5 +1,7 @@
 # Sonic-LOCK & Sonic-KEY — Two-Channel Acoustic Key Delivery & Proximity Prototype
 
+> 📡 **New: Live Link** — two devices connect and chat over sound: handshake → ECDH key agreement → encrypted, acknowledged messages, using a 16-tone FSK modem with Reed–Solomon error correction (`src/sonicLink.js`, `src/rs16.js`).
+>
 > 📘 **New here? Read the [User Handbook](HANDBOOK.md)** — how to send and unlock a message, which sound mode to use, and troubleshooting.
 
 A dual-implementation prototype combining **cryptography**, **audio digital signal processing (DSP)**, and **out-of-band key delivery**:

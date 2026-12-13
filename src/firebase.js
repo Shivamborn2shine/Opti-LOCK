@@ -96,14 +96,12 @@ export async function callFunction(name, data, forceDemo = false) {
     await ensureAuth();
     return (await httpsCallable(functions, name)(data)).data;
   } catch (err) {
-    const isFunctionsUnavailable = err?.message?.includes('internal') || 
-                                   err?.code === 'functions/internal' || 
-                                   err?.code === 'functions/not-found' ||
-                                   err?.message?.includes('not-found');
-    if (isFunctionsUnavailable) {
-      console.warn('Cloud Function unavailable, falling back to Local Demo Mode:', err);
-      if (name === 'createMessage') return await localCreateMessage(data);
-      if (name === 'unlockMessage') return await localUnlockMessage(data);
+    // Never fall back to this-browser storage in Cloud mode: on a hosted site that would
+    // "work" for the sender but the receiver on another device could never open it.
+    const unreachable = err?.code === 'functions/not-found' || err?.code === 'functions/internal' ||
+      err?.code === 'functions/unavailable' || /not-found|internal|Failed to fetch/i.test(err?.message || '');
+    if (unreachable) {
+      throw new Error('Cloud backend is not reachable (Cloud Functions not deployed or blocked). Switch to Demo mode, or deploy the backend — see HANDBOOK.md section 9.');
     }
     throw err;
   }
