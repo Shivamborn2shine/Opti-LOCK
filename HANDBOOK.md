@@ -135,6 +135,8 @@ npm run dev
 ```
 Open the printed `http://localhost:5173` address. Demo mode works straight away.
 
+**Automated tests:** `npm test` runs the Morse, Reed–Solomon and backend tests (15 checks). `npm run sim` simulates two Live Link devices in a noisy, echoing room.
+
 **Live Link** needs no backend at all. Any HTTPS hosting works, including Vercel.
 
 **Locked messages across two devices (Cloud mode): 100% free (Vercel Hobby + Firebase Spark).**
