@@ -22,7 +22,7 @@
  *              via 2-cluster dot/dash classification, frame search, CRC check.
  */
 
-import { crc8, goertzelMagnitude, SAMPLE_RATE } from './sonicEngine';
+import { crc8, goertzelMagnitude, SAMPLE_RATE } from './sonicEngine.js';
 
 // ─── Morse alphabet (hex charset is all we need for the challenge) ─────────
 export const MORSE_TABLE = {

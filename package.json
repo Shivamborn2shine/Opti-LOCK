@@ -8,7 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "deploy": "firebase deploy --only firestore:rules,functions",
-    "deploy:web": "vite build && firebase deploy --only hosting"
+    "deploy:web": "vite build && firebase deploy --only hosting",
+    "test": "node tests/run-all.mjs",
+    "sim": "node tests/livelink.sim.mjs"
   },
   "dependencies": {
     "firebase": "^11.6.0",

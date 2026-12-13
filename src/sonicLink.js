@@ -17,8 +17,8 @@
  * Half-duplex: a device ignores its own microphone while it is transmitting.
  */
 
-import { goertzelMagnitude } from './sonicEngine';
-import { rsEncode, rsDecode } from './rs16';
+import { goertzelMagnitude } from './sonicEngine.js';
+import { rsEncode, rsDecode } from './rs16.js';
 
 export const LINK_SAMPLE_RATE = 48000;
 export const LINK_PROFILES = {
