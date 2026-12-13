@@ -22,3 +22,6 @@ __pycache__/
 *firebase-adminsdk*.json
 *service-account*.json
 .vercel/
+.vercel
+.env*
+!.env.example
